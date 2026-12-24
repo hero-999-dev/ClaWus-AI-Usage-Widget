@@ -1,20 +1,51 @@
 # ClaWus 2.8.0
 
-ClaWus sits next to the Windows clock and shows the limits of Claude, Codex, Cursor, Mistral and Antigravity in one small window. Click the tray icon to open it. Right-click it for Open / Close, Refresh now or Quit. It is also the local quota source for **Pixel AI Orchestra**.
+See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Cursor, Mistral and Antigravity in one small window.
 
-[Download](https://github.com/hero-999-dev/ClaWus-AI-Usage-Widget/releases/latest) · [Guide in eight languages](https://hero-999-dev.github.io/ClaWus-AI-Usage-Widget/)
+**[Download for Windows](https://github.com/hero-999-dev/ClaWus-AI-Usage-Widget/releases/latest)** · [Guide in eight languages](https://hero-999-dev.github.io/ClaWus-AI-Usage-Widget/)
 
-![logo](logo.png)
+![The ClaWus window with five services and example numbers](screenshot.png)
+
+*The numbers in the picture are made up.*
+
+## What it does
+
+- Shows the used percentage and the reset time of every limit.
+- Sends a Windows message when a limit passes 80% and 95%, and when it is available again.
+- Shows whether you use a limit faster than its time passes.
+- Finds the services that are signed in on your computer.
+- Tells you when a new version is out and installs it when you click **Update**.
 
 ## Install
 
-Download `ClaWus-Setup-<version>.exe` from the Releases page and run it. It installs for the current user, without administrator rights. Choose the folder (`%LOCALAPPDATA%\Programs\ClaWus` is suggested; it must be one you can write to) and, at the end, whether you want a desktop shortcut. A newer Setup updates in the same folder: it closes ClaWus and keeps your settings. Uninstall it under Windows Settings, Apps; that removes the settings as well.
+1. Download `ClaWus-Setup-<version>.exe` from the [latest release](https://github.com/hero-999-dev/ClaWus-AI-Usage-Widget/releases/latest) and run it. You do not need administrator rights.
+2. Windows may show a warning, because the program is not code-signed. Choose **More info**, then **Run anyway**.
+3. Click the ClaWus icon next to the clock.
 
-The program is not code-signed, so Windows SmartScreen can warn at the first start (More info, Run anyway).
+A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settings, Apps. This also removes its settings.
 
-## Read the dashboard
+## Use it
 
-The card bars show **percent used**. Yellow starts at 70% and red at 90%. The tray uses the busiest active window, including scopes that do not fit on the three-row cards. The Pixel AI Orchestra panel summarizes the local feed. The panel is there only if Pixel AI Orchestra is installed on this computer (it appears and goes by itself); without it the cards take the whole popup. Open **All windows** in the panel for the provider, scope, cycle, usage, money, reset, observation time and source of every row. The time zone comes from the widget. Office uses the system time zone for its own display.
+- **Open:** click the tray icon. Right-click it for the menu.
+- **Colours:** a bar turns yellow at 70% and red at 90%.
+- **White line:** it shows how much of the time has passed. If the bar is past the line, you are using the limit faster than the time passes. Rest the mouse on a bar to read this in words.
+- **Used or Left:** the switch at the bottom changes between the used and the remaining percentage.
+- **Look:** choose one of six themes, a colour filter, and the Classic or Pixel style.
+- **Add a service:** click **Add**. **Other…** adds any service with numbers you enter yourself.
+- **Change a card:** click **...** on it to turn it off, choose the plan or enter the numbers by hand.
+
+## Privacy
+
+ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number.
+
+## Help
+
+Something does not work? [Open an issue](https://github.com/hero-999-dev/ClaWus-AI-Usage-Widget/issues).
+
+<details>
+<summary><b>Technical details</b></summary>
+
+### Where the numbers come from
 
 | Subscription | Preferred reading | Interpretation |
 |---|---|---|
@@ -30,28 +61,11 @@ If Cursor manages its login in the operating system, ClaWus displays **CLI-manag
 
 For the billing data contract see [Mistral billing](https://docs.mistral.ai/api/endpoint/beta/billing).
 
-## First start and adding a service
+Nothing is estimated from conversations: a card without a live reading says so and shows no number. Codex limits are asked from the installed Codex program (its app-server, no model call) at most every five minutes; the rate-limit record in its session files is the fallback. Only provider observations and intentional manual readings go to Pixel AI Orchestra. A missing window is unknown. A passed reset needs a new measurement. The current-window summary uses age limits of one hour for 5h, twelve hours for weekly and one day for monthly. A stale percentage has its original timestamp.
 
-The first start looks for the CLIs of this computer (stored logins and programs, nothing is run) and shows a card for each one that is signed in, then opens the popup. A folder copied with its settings notices the new computer and looks again.
+### Pixel AI Orchestra and the local feed
 
-**Add** in the bottom row lists the services without a card: *found* and *not signed in* are added with one click, *by hand* opens the manual fields. **Other…** adds any service under your own name with percentages you enter; **...** on its card has Remove. Such a card stays in ClaWus and is not part of the Office feed.
-
-## Change a limit
-
-1. Open a card's **...** button. Toggle Enabled, switch between Auto and Manual or choose a plan.
-2. In Manual, enter the percentage already consumed. Use `YYYY-MM-DD HH:MM` for the optional local reset. An explicit zero is a reading. Clear both fields to omit the window.
-3. Save confirms the manual observation time and updates the Office feed immediately. Cancel leaves the persisted values unchanged. Disable a service to remove its readings from the feed.
-4. Choose Pixel or Classic, a theme (Dark, Light, Mocha, Macchiato, Frappe, Latte) and a color filter in the bottom row. Reset times follow the time zone and the clock format of Windows.
-
-Nothing is estimated from conversations: a card without a live reading says so and shows no number. Codex limits are asked from the installed Codex program (its app-server, no model call) at most every five minutes; the rate-limit record in its session files is the fallback. Only provider observations and intentional manual readings go to Office. A missing window is unknown. A passed reset needs a new measurement. The current-window summary uses age limits of one hour for 5h, twelve hours for weekly and one day for monthly. A stale percentage has its original timestamp.
-
-## Alerts, pace and updates
-
-- **Limit alerts:** a Windows message when a live reading passes 80% and 95%, and when that limit is available again. Each is said once; the first reading of a limit is only remembered. Manual and old readings do not count. Turn it off in the tray menu (**Limit alerts**).
-- **Pace:** the line on a bar is where even use of the window would be now. Rest the mouse on the bar to read when the limit would run out at the pace so far, if that is before its reset. There is no estimate during the first tenth of a window or of a limit.
-- **Updates:** ClaWus asks GitHub for a newer release half a minute after its start and then daily (**Check for updates** in the tray menu asks at once). **Update** in the header downloads the Setup, compares its SHA-256 with the one GitHub lists, installs it and starts ClaWus again. Nothing is installed without that click. A copy that was not installed by the Setup opens the release page instead.
-
-## Local connection
+ClaWus is also the local quota source for **Pixel AI Orchestra**. If that program is installed on the computer, a panel with a summary of the feed appears in the popup. Open **All windows** in it for the source and the observation time of every row.
 
 `%LOCALAPPDATA%\ClaWus\office-usage-v1.json` is a versioned feed of provider status and measurements. Times are UTC milliseconds. A window contains `period`, `scope`, `used`, `observed`, `reset`, `source` and optionally `money`. Monetary records contain only `used`, `cap` and `currency`. The empty sibling lock file serializes writes. The last successful data survives temporary failures without receiving a newer timestamp.
 
@@ -59,13 +73,33 @@ Run `python -X utf8 office_bridge.py` to read a sanitized view with a local fall
 
 The feed lists five accounts. Grok uses Cursor. GLM uses Mistral Vibe. The app drops retired standalone readings, including signed-in and manual states in an older feed, without moving those readings into the two host budgets.
 
-## Files
+Pixel AI Orchestra includes the three reader modules. It checks their build hashes and runs the local wrapper with isolated Python. Set CLAWUS_ROOT to the optional tray data folder if you keep settings outside the workspace. The reader obtains percentages and reset times from the shared feed. When settings are missing, the feed still suppresses remote reads for disabled, blocked and manually managed services.
+
+ClaWus notices a new sign-in, a sign-out or a reinstall by itself within about ten seconds and reads the account again. **Refresh** in the bottom row does the same on demand.
+
+### Reliability
+
+- Reads are incremental. A per-file offset handles appends and truncation. An unfinished final line waits for the next scan. The index of Codex session files drops files older than forty days.
+- A single scan runs at a time. Provider results can reach Pixel AI Orchestra while other providers are still being read. A settings change invalidates in-flight results from the previous configuration.
+- On Claude 401 or 429 responses, allow ten minutes before the next request. The program never creates a chat to obtain quota headers.
+- Provider credentials stay in their respective local stores or the Windows credential store. Keep private settings, snapshots, logs and meter files outside version control.
+- Providers can change their quota formats. A local CLI, a signed-in billing dashboard and an API key represent different kinds of access. Billing windows cannot always be attributed exactly to one Orchestra task.
+
+### Screens and scaling
+
+The popup opens above the taskbar of the screen where the tray icon was clicked, drawn at that screen's Windows scaling (a little smaller where it would not fit). Dialogs stay on the same screen. The tray icon is checked every 30 seconds and added again if Windows lost it, for example when Explorer restarted.
+
+### Updates
+
+ClaWus asks GitHub for a newer release half a minute after its start and then daily. **Check for updates** in the tray menu asks at once. **Update** downloads the Setup and compares its SHA-256 with the one GitHub lists before it starts it. A copy that was not installed by the Setup opens the release page instead.
+
+### Files
 
 | Path | Responsibility |
 |---|---|
 | `widget.py` | Tray, popup, configuration, local fallbacks, refresh scheduling |
 | `collectors.py` | Incremental activity readers, service quotas, backoff and timing |
-| `office_dashboard.py` | Office summary, detail table and manual-reading validation |
+| `office_dashboard.py` | Orchestra summary, detail table and manual-reading validation |
 | `office_bridge.py` | Allow-listed data contract, window normalization and atomic writes |
 | `pace.py` | Pace of a limit and which readings deserve a message |
 | `updater.py` | Newer release: find, download, verify, start the Setup |
@@ -76,9 +110,10 @@ The feed lists five accounts. Grok uses Cursor. GLM uses Mistral Vibe. The app d
 | `installer/ClaWus.nsi` | The Windows setup program (NSIS) |
 | `.github/workflows/release.yml` | Started by hand: tests, builds and tries the setup; on a `v*` tag it also publishes the release |
 | `site/index.html`, `.github/workflows/pages.yml` | The public guide and its publishing on GitHub Pages |
+| `screenshot.png` | The picture above, with made-up numbers |
 | `logo.ico`, `logo.png`, `logo-small.png`, `ClaWus.exe` + `_internal/` | Tray branding and bundled Windows application |
 
-## Run and build
+### Run and build
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -99,24 +134,4 @@ python -m PyInstaller --noconfirm --onedir --windowed --name ClaWus --icon "$PWD
 
 Back up the previous executable, stop the exact tray application, copy the new executable and its `_internal` folder from the staging directory and restart it. Keep the existing settings. Check the tray and the **observed** timestamps before considering the update complete.
 
-## The white line on a bar
-
-The line shows the time: how much of it has passed, or with Left chosen how much is left until the reset. A used bar that is past the line is being used faster than the time passes. Rest the mouse on the bar to read this with the current numbers.
-
-## Screens and scaling
-
-The popup opens above the taskbar of the screen where the tray icon was clicked, drawn at that screen's Windows scaling (a little smaller where it would not fit). Dialogs stay on the same screen. The tray icon is checked every 30 seconds and added again if Windows lost it, for example when Explorer restarted.
-
-## Reliability and privacy
-
-- Reads are incremental. A per-file offset handles appends and truncation. An unfinished final line waits for the next scan. The index of Codex session files drops files older than forty days.
-- A single scan runs at a time. Provider results can reach Office while other providers are still being read. A settings change invalidates in-flight results from the previous configuration.
-- On Claude 401 or 429 responses, allow ten minutes before the next request. The program never creates a chat to obtain quota headers.
-- Provider credentials stay in their respective local stores or the Windows credential store. Keep private settings, snapshots, logs and meter files outside version control.
-- Providers can change their quota formats. A local CLI, a signed-in billing dashboard and an API key represent different kinds of access. Billing windows cannot always be attributed exactly to one Office task.
-
-## Bundled Pixel AI Orchestra reader
-
-Pixel AI Orchestra includes the three reader modules. It checks their build hashes and runs the local wrapper with isolated Python. Set CLAWUS_ROOT to the optional tray data folder if you keep settings outside the workspace. The reader obtains percentages and reset times from the shared feed. When settings are missing, the feed still suppresses remote reads for disabled, blocked and manually managed services.
-
-ClaWus notices a new sign-in, a sign-out or a reinstall by itself within about ten seconds and reads the account again. **Refresh** in the bottom row does the same on demand.
+</details>
