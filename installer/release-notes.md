@@ -1,6 +1,7 @@
 Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop shortcut if you like. No administrator rights needed.
 
 - The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity) and shows a card for each. **Add** brings in the others, by hand if need be.
+- Cursor: newer versions of Cursor lock their sign-in, so ClaWus cannot read the usage. The card says so, and you can enter the numbers by hand.
 - New in 2.8.0: the popup opens on the screen where you clicked the tray icon, sharp and in the right size at every Windows scaling, and the tray icon comes back if Windows loses it.
 - Also new: rest the mouse on a bar to read what it says in plain sentences, also when the limit would run out. The cards no longer show "empty ~18:17".
 - Fixed: one failed reading no longer empties a card. Antigravity and Mistral keep the last reading for up to an hour, with its age shown after ten minutes; Cursor keeps showing its percentage for ten minutes. Claude's card also says how old its reading is when Claude cannot be reached.

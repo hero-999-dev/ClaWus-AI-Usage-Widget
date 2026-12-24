@@ -1,10 +1,10 @@
 # ClaWus 2.8.0
 
-See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Cursor, Mistral and Antigravity in one small window.
+See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window.
 
 **[Download for Windows](https://github.com/hero-999-dev/ClaWus-AI-Usage-Widget/releases/latest)** · [Guide in eight languages](https://hero-999-dev.github.io/ClaWus-AI-Usage-Widget/)
 
-![The ClaWus window with five services and example numbers](screenshot.png)
+![The ClaWus window with four services and example numbers](screenshot.png)
 
 *The numbers in the picture are made up.*
 
@@ -15,6 +15,8 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 - Shows whether you use a limit faster than its time passes.
 - Finds the services that are signed in on your computer.
 - Tells you when a new version is out and installs it when you click **Update**.
+
+**Cursor:** newer versions of Cursor lock their sign-in, so ClaWus cannot read the usage. The card says so, and you can enter the numbers by hand. With an older sign-in the monthly usage is read.
 
 ## Install
 
@@ -57,7 +59,7 @@ Something does not work? [Open an issue](https://github.com/hero-999-dev/ClaWus-
 
 Cursor preserves renewal times down to the millisecond. The widget rejects invalid numbers that would otherwise round to zero. The exported USD amount retains fractional cents when supplied.
 
-If Cursor manages its login in the operating system, ClaWus displays **CLI-managed login**. You can still be connected to the CLI. This state clears old billing values and shows no monthly percentage. See Cursor Usage for the account total. Set a local call limit in Pixel AI Orchestra to control work when a reading is unavailable.
+If Cursor manages its login in the operating system, ClaWus does not unlock it. The card says **login locked by Cursor**. You can still be connected to the CLI. This state clears old billing values and shows no monthly percentage. See Cursor Usage for the account total. Set a local call limit in Pixel AI Orchestra to control work when a reading is unavailable.
 
 For the billing data contract see [Mistral billing](https://docs.mistral.ai/api/endpoint/beta/billing).
 
