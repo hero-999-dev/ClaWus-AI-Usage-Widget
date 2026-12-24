@@ -1,0 +1,20 @@
+# personal: never commit
+settings.json
+clawus-claude-snapshot.json
+clawus-debug.log
+# working notes, kept local
+handover.md
+prompt.md
+log.md
+test.md
+docs.html
+make_docs.py
+simulation/
+# built
+ClaWus.exe
+_internal/
+build/
+shots/
+ClaWus-Setup-*.exe
+__pycache__/
+x.tmp

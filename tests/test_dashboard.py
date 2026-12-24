@@ -1,0 +1,556 @@
+"""Offline bridge and tray tests using fake counters, temporary files and an unmapped Tk root."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+import os
+import copy
+import ctypes
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import office_dashboard as ui
+import office_bridge as bridge
+import widget
+import sandbox  # noqa: F401
+
+
+class DashboardTests(unittest.TestCase):
+    def setUp(self):
+        self.now = int(time.time() * 1000)
+        self.h = 3_600_000
+
+    def test_dashboard_preserves_all_scopes_and_actual_billing_unit(self):
+        now = self.now
+        google = {'scoped': [
+            dict(period=period, scope=scope, reset=now+self.h, pct=used)
+            for period in ('h5', 'week') for scope, used in (('gemini', 71), ('external', 99))]}
+        m = dict(currency='EUR', used=.008, cap=25)
+        raw = {'cursor_remote': {'signed_out': True}, 'antigravity_remote': google,
+               'mistral_remote': {'source': 'service', 'month': {'money': m, 'pct': .032}}}
+        x = ui.summary(bridge.make_snapshot(raw, now=now), now=now, tz=5.5)
+        self.assertEqual((x['count'], x['sources'], x['stale']), (5, 2, 0))
+        self.assertEqual(x['next'][1], 'Antigravity')
+        self.assertEqual(x['at'], datetime.fromtimestamp((now + 5.5*self.h)/1000, timezone.utc).replace(tzinfo=None))
+        self.assertIn('EUR <0.01/25', [r.get('money') for r in x['rows']])
+        self.assertIn('Dashboard signed out', [r['state'] for r in x['rows']])
+        self.assertEqual(sum(r.get('scope') == 'Third-party' for r in x['rows']), 2)
+
+    def test_stale_reset_and_unreported_are_separate(self):
+        snap = bridge.make_snapshot({'codex_rl': {
+            'h5': {'pct': 95}, 'week': {'pct': 4, 'reset': self.now - 1},
+            'month': {'pct': 1, 'reset': self.now+1}}}, now=self.now-self.h)
+        x = ui.summary(snap, now=self.now)
+        self.assertEqual((x['count'], x['sources'], x['stale']), (1, 1, 2))
+        self.assertEqual({r['state'] for r in x['rows']}, {'No reading', 'Stale', 'Reset passed', 'Local'})
+
+    def test_mistral_card_keeps_money_without_reset(self):
+        money = dict(used=9.91, cap=25, currency='EUR')
+        cfg = {'tz_off': 0, 'services': {'mistral': widget._default_service_cfg('mistral')}}
+        dt = datetime(2026, 12, 19)
+        card = widget.compute_service('mistral', cfg, dt, dt, {'month': {'money': money, 'pct': 39.64}})
+        self.assertEqual(ui.amount(card['month']['money']), 'EUR 9.91/25')
+        self.assertEqual(ui.amount({'currency': 'EUR', 'used': -4, 'cap': 25}), '')
+
+    def test_blank_manual_and_intentional_zero_differ(self):
+        self.assertNotIn('observed', ui.manual_entry('', '', self.now))
+        self.assertEqual(ui.manual_entry('0', '', self.now)['observed'], self.now)
+        self.assertEqual(ui.manual_entry('1,2', '', self.now)['pct'], 1.2)
+        for pct, reset in [('x', ''), ('', '2027-01-01 09:00'), ('-1', ''), ('NaN', ''),
+                           ('100.5', ''), ('22', '2027-99-31 09:00')]:
+            with self.assertRaises(ValueError):
+                ui.manual_entry(pct, reset, self.now)
+
+    def test_expired_manual_number_is_not_a_free_window(self):
+        svc = widget._default_service_cfg('mistral')
+        svc['mode'] = 'manual'
+        svc['manual']['h5'] = ui.manual_entry('97', '2026-12-19 08:15', self.now)
+        cfg = dict(tz_off=0, services={'mistral': svc})
+        dt = datetime.fromtimestamp(self.now/1000, timezone.utc).replace(tzinfo=None)
+        card = widget.compute_service('mistral', cfg, dt, dt)
+        self.assertTrue(all(row['na'] for row in card.values()))
+
+    def test_new_provider_plan_drops_old_windows_without_reviving_old_samples(self):
+        old = bridge.make_snapshot({'codex_rl': {'h5': {'pct': 100}, 'week': {'pct': 88}}}, now=self.now-5000)
+        new = bridge.make_snapshot({'codex_rl': {'week': {'pct': 15}}}, now=self.now)
+        for a, b in ((old, new), (new, old)):
+            rows = bridge.merge(a, b, now=self.now)['providers']['codex']['windows']
+            self.assertEqual([(r['period'], r['used']) for r in rows], [('week', 15)])
+        stale = bridge.merge(old, bridge.make_snapshot({}))['providers']['codex']
+        self.assertEqual((stale['status'], len(stale['windows'])), ('unavailable', 2))
+
+    def test_concurrent_provider_updates_are_not_lost(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td)/'quota.json'
+            def send(name):
+                snap = bridge.make_snapshot({bridge.SOURCES[name]: {'week': {'pct': 25}}})
+                snap['providers'] = {name: snap['providers'][name]}
+                return bridge.publish(snap, path)
+            with ThreadPoolExecutor(max_workers=7) as pool:
+                list(pool.map(send, list(bridge.SOURCES) * 3))
+            providers = bridge.read_json(path)['providers']
+            self.assertEqual(set(providers), set(bridge.SOURCES))
+            self.assertTrue(all(len(item['windows']) == 1 for item in providers.values()))
+
+    def test_refresh_does_not_override_a_concurrent_manual_edit_or_disable(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)/'quota.json'
+            late = bridge.make_snapshot({'codex_rl': {'week': {'pct': 25}}, 'cursor_remote': {'month': {'pct': 51}}})
+            user = dict(codex={'enabled': False}, cursor={'mode': 'manual', 'manual': {
+                'month': ui.manual_entry('39', '', self.now)}})
+            bridge.publish(bridge.apply_manual(bridge.make_snapshot({}), user), p)
+            saved = bridge.publish(late, p, auxiliary=True)['providers']
+            self.assertEqual(saved['codex']['status'], 'disabled')
+            self.assertTrue(saved['cursor']['manual'])
+            self.assertEqual(saved['cursor']['windows'][0]['used'], 39)
+
+    def test_bad_settings_cannot_truncate_previous_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)/'settings.json'
+            bridge.atomic_json(p, {'safe': True})
+            with self.assertRaises(ValueError):
+                bridge.atomic_json(p, {'bad': float('nan')})
+            self.assertEqual(bridge.read_json(p), {'safe': True})
+            self.assertEqual(list(p.parent.iterdir()), [p])
+
+
+class WidgetLayout(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.root = widget.tk.Tk()
+            cls.root.withdraw()
+        except widget.tk.TclError as exc:
+            raise unittest.SkipTest(f'Tk unavailable: {exc}') from exc
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.root.destroy()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)/'quota.json'
+        fake = patch.object(bridge, 'target', return_value=self.path)
+        fake.start()
+        self.addCleanup(fake.stop)
+        self.app = a = widget.App.__new__(widget.App)
+        a._root = self.root
+        a.S = {**widget.DEFAULTS, 'tz_off': 1, 'services': {key: widget._default_service_cfg(key)
+                                                           for key in widget.SERVICES}}
+        a._cards, a._usage = {}, {}
+        a._icon = a._office = None
+        a._visible = False
+        a._logo_photo = None
+        a._scan_generation = 0
+        a._apply_style()
+        a._mk_colors()
+        a._mk_popup_window()
+        self.addCleanup(a._pop.destroy)
+        a._build_content()
+
+    def test_five_host_cards_and_summary_fit_both_styles(self):
+        a = self.app
+        bridge.publish(bridge.make_snapshot({'antigravity_remote': {'scoped': [
+            dict(period='h5', scope='external', pct=99)]}}))
+        for style in ('Classic', 'Pixel'):
+            a.S['style'] = style
+            a._rebuild()
+            self.assertEqual(set(a._cards), {'claude','codex','antigravity','cursor','mistral'})
+            self.assertIn('GLM uses Mistral', a._office.hosts.cget('text'))
+            self.assertIn('Grok uses Cursor', a._office.hosts.cget('text'))
+            self.assertEqual(a._office.metrics['count'], 1)
+            self.assertIn('99%', a._ttitle())
+            self.assertEqual(a._worst_status(), 'avoid')
+            self.assertIn('1 current', a._office.total.cget('text'))
+            self.assertLessEqual(a._outer.winfo_reqwidth(), a._W)
+            self.assertLessEqual(len(a._ttitle()), 127)
+            cv = a._office.canvas = widget.tk.Canvas(a._pop)
+            a._office._fill_table()
+            self.assertEqual(sum(cv.type(i) == 'text' for i in cv.find_all()), 6*8)
+
+    def test_a_kept_style_comes_back_with_current_colours_and_settings(self):
+        a = self.app
+        first, start = a._outer, a.S['style']
+        other = next(s for s in widget.STYLES if s != start)
+        a._prebuild()
+        self.assertIs(a._outer, first)
+        self.assertEqual(a.S['style'], start)
+        a.S['style'] = other
+        a._rebuild()
+        second = a._outer
+        self.assertIsNot(second, first)
+        a.S['theme'] = 'Latte'
+        a._recolor()
+        a.S['services']['cursor']['mode'] = 'manual'
+        a.S['style'] = start
+        a._rebuild()
+        self.assertIs(a._outer, first)            # raised, not built again
+        self.assertEqual(a._tv.get(), 'Latte')
+        self.assertIn('manual', a._cards['cursor']['chip'].cget('text'))
+        worn, stack = set(), [first]
+        while stack:
+            w = stack.pop()
+            stack.extend(w.winfo_children())
+            worn.add(str(w.cget('bg')).lower() if 'bg' in w.keys() else '')
+        gone = {v.lower() for v in widget.theme_colors('Dark', 'Off').values()}
+        now = {v.lower() for v in a._C.values()}
+        self.assertFalse(worn & (gone - now))
+
+    def test_a_switched_off_service_loses_its_card_and_comes_back(self):
+        a = self.app
+        before = copy.deepcopy(a.S['services'])
+        try:
+            for on, cards, cols in ((False, 4, 2), (True, 5, 3)):
+                with patch.object(widget, 'save_cfg', return_value=True), \
+                        patch.object(a, '_sync_settings'), patch.object(a, '_rescan'):
+                    a._open_config('cursor')
+                    a._cfg_vars['en'].set(on)
+                    a._save_config()
+                self.assertEqual((len(a._cards), a._cols), (cards, cols))
+                self.assertEqual('cursor' in a._cards, on)
+                self.assertEqual(a._W, widget.popup_width(cols))
+                self.assertEqual(set(a._views), set(widget.STYLES))       # both styles know the new layout
+        finally:
+            a.S['services'] = before
+
+    def test_a_window_the_plan_does_not_have_gets_no_row(self):
+        a = self.app
+        a.S['services']['codex']['plan'] = 'Pro'
+        shown = lambda: [w for w, r in a._cards['codex']['rows'].items() if r['slot'].winfo_manager()]
+        a._recompute()
+        self.assertEqual(shown(), ['week', 'month'])
+        a._remote = {'codex': {'h5': {'pct': 5.0, 'reset': None}, 'week': {'pct': 9.0, 'reset': None}}}
+        a._recompute()                              # a live reading always counts
+        self.assertEqual(shown(), ['h5', 'week', 'month'])
+        a.S['services']['codex']['plan'] = 'Plus'
+        a._remote = {'codex': {'h5': {'na': True, 'note': 'not reported'}, 'week': {'pct': 9.0, 'reset': None}}}
+        a._recompute()
+        self.assertEqual(shown(), ['week', 'month'])
+        a._open_config('codex')
+        try:
+            self.assertNotIn('limits', a._cfg_vars)
+        finally:
+            a._cfg_dlg.destroy()
+
+    def test_refresh_marks_each_card_until_it_answers(self):
+        a = self.app
+        chip = lambda k: a._cards[k]['chip'].cget('text')
+        with patch.object(a, '_rescan'), patch.object(widget.collectors, 'forget'):
+            a._check_again()
+        self.assertIn('checking', chip('mistral'))
+        a._waiting = {'claude'}
+        a._sync_cards()
+        self.assertNotIn('checking', chip('mistral'))
+        self.assertIn('checking', chip('claude'))
+
+    def test_the_closed_popup_waits_drawn_and_unseen(self):
+        a = self.app
+        a._visible = False
+        a._park()
+        a._pop.update()
+        self.assertTrue(a._pop.winfo_ismapped())
+        self.assertEqual(a._pop.attributes('-alpha'), 0)
+        self.assertLess(a._pop.winfo_y() + a._H, -1000)
+        try:
+            with patch.object(a, '_rescan'):
+                a._show()
+            a._pop.update()
+            self.assertEqual(a._pop.attributes('-alpha'), 1)
+            self.assertGreater(a._pop.winfo_y(), -1)
+            a._park()                               # an open popup stays where it is
+            self.assertEqual(a._pop.attributes('-alpha'), 1)
+        finally:
+            a._visible = False
+            a._pop.withdraw()
+
+    def test_add_menu_brings_a_hidden_service_back(self):
+        a = self.app
+        for i, key in enumerate(widget.SERVICES):
+            a.S['services'][key]['enabled'] = i != 2
+        a._relayout()
+        key = a._hidden()[0]
+        self.assertNotIn(key, a._cards)
+        button = widget.tk.Button(a._outer)
+        def rows():
+            a._add_menu(button)
+            return [tuple(p.cget('text') for p in r.winfo_children()) for r in a._add_list.winfo_children()]
+        name = widget.SERVICES[key]['name']
+        for found, note in (({}, 'by hand'), ({key: 'program'}, 'not signed in'), ({key: 'login'}, 'found')):
+            a._add_closed = 0
+            with patch.object(widget.collectors, 'installed', return_value=found):
+                self.assertEqual(rows(), [(name, note), ('Other…', 'by hand')])
+            a._close_add()
+        a._add_closed = 0
+        a._add_menu(button)
+        a._add_menu(button)                                  # a second click closes it
+        self.assertIsNone(a._add_list)
+        with patch.object(widget, 'save_cfg', return_value=False), patch('tkinter.messagebox.showerror'):
+            a._add_service(key)
+        self.assertEqual(a._hidden(), [key])                 # not saved: nothing changes
+        with patch.object(widget, 'save_cfg', return_value=True), patch.object(a, '_rescan') as scan:
+            a._add_service(key)
+        self.assertEqual(a._hidden(), [])
+        self.assertIn('checking', a._cards[key]['chip'].cget('text'))
+        scan.assert_called_once_with(force=True)
+
+    def test_a_service_can_be_added_by_hand_and_removed(self):
+        a = self.app
+        self.addCleanup(lambda: [widget.SERVICES.pop(k) for k in list(widget.SERVICES) if widget.is_own(k)])
+        key = a._new_key()
+        with patch.object(widget, 'save_cfg', return_value=True), patch.object(a, '_rescan'), \
+                patch('tkinter.messagebox.showwarning') as warn:
+            a._open_config(key, adding=True)
+            for bad in ('  ', 'claude', 'x' * 21):
+                a._cfg_name.set(bad)
+                a._save_config()
+            self.assertEqual(warn.call_count, 3)
+            self.assertNotIn(key, a.S['services'])
+            a._cfg_name.set(' My  AI ')
+            a._cfg_vars['manual']['week']['pct'].set('42')
+            a._save_config()
+            self.assertEqual(widget.SERVICES[key]['name'], 'My AI')
+            self.assertEqual(a._cards[key]['rows']['week']['pct'].cget('text'), '42%')
+            self.assertNotIn(key, bridge.read_json(self.path)['providers'])
+            self.assertNotEqual(a._new_key(), key)
+            a._apply_events({})
+            a._open_config(key)
+            a._remove_own(key)
+        self.assertNotIn(key, a._cards)
+        self.assertNotIn(key, a.S['services'])
+
+    def test_a_service_that_is_not_found_is_added_by_hand(self):
+        a = self.app
+        a.S['services']['cursor']['enabled'] = False
+        a._relayout()
+        a._open_config('cursor', adding=True)
+        self.assertEqual((a._cfg_vars['en'].get(), a._cfg_vars['mode'].get()), (True, 'manual'))
+        self.assertFalse(a.S['services']['cursor']['enabled'])          # Cancel leaves it alone
+        with patch.object(widget, 'save_cfg', return_value=True), patch.object(a, '_rescan'):
+            a._save_config()
+        self.assertIn('cursor', a._cards)
+
+    def test_first_start_shows_what_is_signed_in(self):
+        self.addCleanup(lambda: [widget.SERVICES.pop(k) for k in list(widget.SERVICES) if widget.is_own(k)])
+        on = lambda s: [k for k, c in s['services'].items() if c['enabled']]
+        with tempfile.TemporaryDirectory() as td, patch.object(widget, 'HERE', Path(td)), \
+                patch.object(widget.collectors, 'installed', return_value={'codex': 'login', 'cursor': 'program'}) as look:
+            s = widget.load_cfg()
+            self.assertIs(s['new_here'], True)
+            self.assertEqual(on(s), ['codex'])
+            s['services']['claude']['enabled'] = True
+            s['services']['own-1'] = dict(widget._default_service_cfg('own-1'), name='Mine')
+            s['startup'] = True
+            widget.save_cfg(s)
+            again = widget.load_cfg()
+            self.assertIs(again['new_here'], False)
+            self.assertEqual((on(again), again['startup']), (['claude', 'codex', 'own-1'], True))
+            self.assertEqual(look.call_count, 1)
+            with patch.object(widget, 'this_computer', return_value='elsewhere'):     # a copied folder
+                moved = widget.load_cfg()
+            self.assertEqual((on(moved), moved['startup']), (['codex', 'own-1'], False))
+            data = bridge.read_json(Path(td)/'settings.json')
+            del data['computer']                                  # settings from before 2.6.0
+            bridge.atomic_json(Path(td)/'settings.json', data)
+            self.assertIsNone(widget.load_cfg()['new_here'])
+
+    def test_a_close_request_hides_the_popup_and_does_not_destroy_it(self):
+        a = self.app
+        a._visible = True
+        with patch.object(a, '_park'):                                       # it would run after the test
+            a._pop.tk.call(a._pop.protocol('WM_DELETE_WINDOW') or 'error')   # what Alt+F4 runs
+            end = time.monotonic() + .2
+            while time.monotonic() < end:
+                a._root.update()
+        self.assertTrue(a._pop.winfo_exists())
+        self.assertFalse(a._visible)
+
+    def test_parked_popup_is_not_listed_as_an_open_window(self):
+        a = self.app
+        a._park()
+        a._root.update()
+        user32 = ctypes.WinDLL('user32')
+        user32.GetAncestor.restype = user32.GetWindow.restype = ctypes.c_void_p
+        outer = user32.GetAncestor(ctypes.c_void_p(a._pop.winfo_id()), 2)
+        self.assertTrue(user32.GetWindow(ctypes.c_void_p(outer), 4))         # GW_OWNER
+        self.assertEqual(a._pop.title(), 'ClaWus')
+
+    def test_hover_help_never_outlives_the_popup(self):
+        a = self.app
+        a._relayout()
+        label = a._sides[0]
+        a._visible = False
+        a._park()                                            # drawn, but off the screen
+        a._root.update()
+        a._visible = True
+        def wait(done, limit=3):
+            end = time.monotonic() + limit
+            while not done() and time.monotonic() < end:
+                a._root.update()
+                time.sleep(.01)
+            self.assertTrue(done())
+        # no <Leave> ever arrives in here
+        with patch.object(label, 'winfo_containing', return_value=label) as under:
+            label.event_generate('<Enter>')
+            wait(lambda: a._tip is not None)
+            under.return_value = None
+            wait(lambda: a._tip is None)
+            under.return_value = label
+            label.event_generate('<Enter>')
+            wait(lambda: a._tip is not None)
+            a._hide()
+            self.assertIsNone(a._tip)
+            label.event_generate('<Enter>')                  # closed: nothing may appear any more
+            a._hide()
+            self.assertIsNone(a._tip_job)
+            parked = time.monotonic() + .3
+            wait(lambda: time.monotonic() > parked)          # let the delayed parking finish
+
+    def test_the_settings_fit_on_one_row(self):
+        a = self.app
+        for style in widget.STYLES:
+            for n in (0, 2, 4, 5):
+                for i, key in enumerate(widget.SERVICES):
+                    a.S['services'][key]['enabled'] = i < n
+                a.S['style'] = style
+                a._apply_style()
+                a._relayout()
+                a._pop.update_idletasks()
+                self.assertEqual(a._settings_row.grid_size()[1], 1)
+                self.assertLessEqual(a._settings_row.winfo_reqwidth(), a._W - 38)
+
+    def test_every_row_of_the_popup_is_full(self):
+        for n in range(0, 13):
+            cols = widget.columns_for(n)
+            self.assertIn(cols, (2, 3, 4))          # never one tall column
+            if n != 10:                    # the panel fills one cell or a whole row
+                self.assertIn(n % cols, (0, cols - 1), n)
+
+    def test_left_shows_what_remains(self):
+        a = self.app
+        a._remote = {'claude': {'week': {'pct': 30.0, 'reset': None}}}
+        a._recompute()
+        pct = lambda: a._cards['claude']['rows']['week']['pct'].cget('text')
+        with patch.object(widget, 'save_cfg', return_value=True):
+            for left, text in ((True, '70%'), (False, '30%')):
+                a._lv.set(left)
+                a._on_show()
+                self.assertEqual(pct(), text)
+        self.assertEqual(widget.office_dashboard.amount({'used': 2.5, 'cap': 10, 'currency': 'EUR'}, True), 'EUR 7.5/10')
+
+    def test_a_card_shows_its_reading_at_once_and_never_an_invented_zero(self):
+        a = self.app
+        row = lambda key, w: a._cards[key]['rows'][w]
+        self.assertEqual(row('claude', 'week')['pct'].cget('text'), '—')      # just built
+        a._remote = {}
+        a._recompute()
+        self.assertEqual(row('claude', 'week')['pct'].cget('text'), '—')
+        self.assertIn('reading', row('claude', 'week')['info'].cget('text'))
+        a._apply_events({'claude_remote': {'h5': {'pct': 26.0}, 'week': {'pct': 57.0}}})
+        self.assertEqual(row('claude', 'week')['pct'].cget('text'), '57%')
+        self.assertEqual(row('codex', 'week')['pct'].cget('text'), '—')
+        a._apply_events({'codex_rl': {'week': {'pct': 92.0}}})      # the other card keeps its own
+        self.assertEqual(row('claude', 'week')['pct'].cget('text'), '57%')
+        self.assertEqual(row('codex', 'week')['pct'].cget('text'), '92%')
+        a._apply_events({'claude_remote': None})                    # no reading, so no number either
+        self.assertEqual(row('claude', 'week')['pct'].cget('text'), '—')
+        self.assertEqual(row('claude', 'week')['info'].cget('text'), 'no live data')
+
+    def test_time_follows_windows_and_has_no_settings(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(widget, 'HERE', Path(td)):
+            bridge.atomic_json(Path(td)/'settings.json', {
+                'theme': 'Latte', 'tz_label': 'UTC+09:00 — Tokyo', 'season': 'summer', 'use24': 'old'})
+            with patch.object(widget, 'windows_24h', return_value=False):
+                s = widget.load_cfg()
+            self.assertEqual((s['theme'], s['tz_off'], s['use24']), ('Latte', widget.local_offset(), False))
+            self.assertTrue(widget.save_cfg(s))
+            saved = bridge.read_json(Path(td)/'settings.json')
+            self.assertFalse({'tz_label', 'season', 'use24', 'tz_off'} & set(saved))
+        texts, stack = [], [self.app._outer]
+        while stack:
+            w = stack.pop()
+            stack.extend(w.winfo_children())
+            if 'text' in w.keys():
+                texts.append(str(w.cget('text')))
+        self.assertFalse({'Timezone', 'Season', 'Time Format', 'Winter'} & set(texts))
+
+    def test_setting_names_carry_no_question_mark(self):
+        stack = [self.app._outer]
+        while stack:
+            w = stack.pop()
+            stack.extend(w.winfo_children())
+            if isinstance(w, widget.tk.Label):
+                self.assertFalse(str(w.cget('text')).endswith('?'), w.cget('text'))
+                self.assertNotEqual(str(w.cget('cursor')), 'question_arrow')
+
+    def test_mode_switch_stages_changes_until_valid_save(self):
+        a = self.app
+        a._cfg_dlg = widget.tk.Toplevel(a._pop)
+        a._cfg_dlg.withdraw()
+        a._cfg_body = widget.tk.Frame(a._cfg_dlg)
+        a._cfg_svc = widget.tk.StringVar(value='cursor')
+        a._cfg_drafts = widget.copy.deepcopy(a.S['services'])
+        a._rebuild_config_body()
+        a._cfg_vars['mode'].set('manual')
+        a._change_mode()
+        self.assertEqual(a._cfg_vars['mode'].get(), 'manual')
+        self.assertEqual(a.S['services']['cursor']['mode'], 'auto')
+        a._cfg_vars['manual']['month']['pct'].set('34,5')
+        with patch.object(a, '_rescan'), patch.object(widget, 'save_cfg', return_value=True):
+            a._save_config()
+        self.assertEqual(a.S['services']['cursor']['mode'], 'manual')
+        group = bridge.read_json(self.path)['providers']['cursor']
+        self.assertTrue(group['manual'])
+        self.assertEqual(len(group['windows']), 1)
+        self.assertEqual(group['windows'][0]['used'], 34.5)
+        self.assertIn('manual', a._cards['cursor']['chip'].cget('text'))
+        self.assertEqual(a._scan_generation, 1)
+
+
+class WithoutOrchestraTests(unittest.TestCase):
+    def test_rows_without_the_panel_are_full_or_stretched(self):
+        self.assertEqual([widget.columns_for(n, False) for n in range(10)], [2, 2, 2, 3, 2, 3, 3, 4, 4, 3])
+
+    @unittest.skipUnless(os.name == 'nt', 'reads the Windows registry')
+    def test_found_by_its_entry_among_the_installed_programs(self):
+        import winreg
+        base = rf'Software\ClaWus-test-{os.getpid()}'
+        real = winreg.OpenKey
+
+        def open_key(root, path, *rest):
+            return real(winreg.HKEY_CURRENT_USER, base, *rest) if isinstance(root, int) else real(root, path, *rest)
+        try:
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base + r'\one') as k, \
+                    patch.object(winreg, 'OpenKey', open_key):
+                self.assertFalse(widget.orchestra_installed())                # an entry without a name
+                for name, found in (('Orchestral Suite', False), ('Orchestra 0.2.0', False),
+                                    ('Pixel AI Orchestra 1.0.0', True), ('Test Orchestra 0.2.0', True)):
+                    winreg.SetValueEx(k, 'DisplayName', 0, winreg.REG_SZ, name)
+                    self.assertEqual(widget.orchestra_installed(), found, name)
+        finally:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, base + r'\one')
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, base)
+
+
+@unittest.skipUnless(os.name == 'nt', 'named events are a Windows thing')
+class SingleInstanceTests(unittest.TestCase):
+    def test_second_start_asks_the_first_one_to_open(self):
+        import ctypes
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        real, name = k32.CreateEventW, f'Local\\ClaWus-test-{os.getpid()}'
+        real.restype = ctypes.c_void_p
+
+        class Kernel:
+            SetEvent, CloseHandle = k32.SetEvent, k32.CloseHandle
+        Kernel.CreateEventW = type('F', (), {'__call__': lambda s, a, b, c, _n: real(a, b, c, name)})()
+        with patch.object(widget.ctypes, 'WinDLL', return_value=Kernel):
+            first = widget.claim_single()
+            self.assertTrue(first)
+            self.assertIsNone(widget.claim_single())
+        self.assertEqual(k32.WaitForSingleObject(ctypes.c_void_p(first), 0), 0)
+        k32.CloseHandle(ctypes.c_void_p(first))
+
+
+if __name__ == '__main__':
+    unittest.main()
