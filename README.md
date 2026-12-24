@@ -2,7 +2,7 @@
 
 ClaWus sits next to the Windows clock and shows the limits of Claude, Codex, Cursor, Mistral and Antigravity in one small window. Click the tray icon to open it. Right-click it for Open / Close, Refresh now or Quit. It is also the local quota source for **Pixel AI Orchestra**.
 
-[Download](https://github.com/hero-999-dev/ClaWus-Claude-Usage-Widget/releases/latest) · [Guide in eight languages](https://hero-999-dev.github.io/ClaWus-Claude-Usage-Widget/)
+[Download](https://github.com/hero-999-dev/ClaWus-AI-Usage-Widget/releases/latest) · [Guide in eight languages](https://hero-999-dev.github.io/ClaWus-AI-Usage-Widget/)
 
 ![logo](logo.png)
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 SITE = Path(__file__).resolve().parents[1] / 'site'
 PAGE = (SITE / 'index.html').read_text(encoding='utf-8')
-REPO = 'https://github.com/hero-999-dev/ClaWus-Claude-Usage-Widget'
+REPO = 'https://github.com/hero-999-dev/ClaWus-AI-Usage-Widget'
 
 
 class SiteTests(unittest.TestCase):

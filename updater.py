@@ -18,7 +18,7 @@ from pathlib import Path
 
 import collectors
 
-REPO = 'hero-999-dev/ClaWus-Claude-Usage-Widget'
+REPO = 'hero-999-dev/ClaWus-AI-Usage-Widget'
 PAGE = f'https://github.com/{REPO}/releases/latest'
 KEY = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaWus'
 MAX_BYTES = 200 * 2**20
