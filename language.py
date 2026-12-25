@@ -573,6 +573,12 @@ TEXT = {
          "Aggiorna ora",
          "Odśwież teraz",
          "Atualizar agora"),
+    "Icon colour follows":
+        ("Simgenin rengi neye göre", "Symbolfarbe richtet sich nach", "El color del icono sigue a", "La couleur de l’icône suit",
+         "Il colore dell’icona segue", "Kolor ikony według", "A cor do ícone segue"),
+    "All services":
+        ("Bütün servisler", "Alle Dienste", "Todos los servicios", "Tous les services", "Tutti i servizi",
+         "Wszystkie usługi", "Todos os serviços"),
     "Limit alerts":
         ("Limit uyarıları",
          "Limit-Meldungen",

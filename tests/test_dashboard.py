@@ -162,7 +162,7 @@ class WidgetLayout(unittest.TestCase):
             self.assertIn('Grok uses Cursor', a._office.hosts.cget('text'))
             self.assertEqual(a._office.metrics['count'], 1)
             self.assertIn('99%', a._ttitle())
-            self.assertEqual(a._worst_status(), 'avoid')
+            self.assertEqual(a._icon_color(), a.dc('avoid').lower())
             self.assertIn('1 current', a._office.total.cget('text'))
             self.assertLessEqual(a._outer.winfo_reqwidth(), a._W)
             self.assertLessEqual(len(a._ttitle()), 127)
@@ -217,6 +217,71 @@ class WidgetLayout(unittest.TestCase):
         self.assertEqual(saved.call_count, len(widget.language.NAMES) - 1)      # English was on already
         self.assertEqual(a.S['lang'], 'pt')
         self.assertIn('resta', a._cards['claude']['chip'].cget('text') + widget.tr('{}% left', 5))
+
+    def test_a_language_chosen_on_screen_is_used_in_both_styles(self):
+        a = self.app
+        was = widget.language.current
+        self.addCleanup(widget.language.use, was)
+
+        def boxes(w):
+            for c in w.winfo_children():
+                if isinstance(c, widget.ttk.Combobox) and 'Türkçe' in c.cget('values'):
+                    yield c
+                yield from boxes(c)
+
+        def choose(name):
+            box, = boxes(a._outer)
+            box.current(box.cget('values').index(name))
+            box.event_generate('<<ComboboxSelected>>')
+            a._pop.update_idletasks()
+
+        with patch.object(widget, 'save_cfg', return_value=True), patch.object(a, '_recompute'):
+            widget.language.use('en')
+            a._relayout()                        # also builds the style that is not on screen
+            choose('Türkçe')
+            self.assertEqual((widget.language.current, a.S['lang']), ('tr', 'tr'))
+            a.S['style'] = 'Classic' if a._pixel else 'Pixel'
+            a._rebuild()
+            choose('Deutsch')
+            self.assertEqual((widget.language.current, a.S['lang']), ('de', 'de'))
+            choose('English')
+            self.assertEqual(widget.language.current, 'en')
+
+    def test_the_icon_colour_flows_without_steps(self):
+        a = self.app
+        at = lambda pct: widget._rgb(widget.blend_status(pct, a.dc))
+        for pct, status in ((0, 'best'), (70, 'good'), (90, 'avoid'), (100, 'avoid'), (130, 'avoid')):
+            self.assertEqual(at(pct), widget._rgb(a.dc(status)))
+        for theme in widget.THEMES:
+            a.S['theme'] = theme
+            a._mk_colors()
+            for low in range(90):
+                self.assertLess(max(abs(x - y) for x, y in zip(at(low), at(low + 1))), 16)
+        self.assertEqual(len({at(p) for p in range(0, 91, 10)}), 10)
+
+    def test_the_icon_colour_follows_the_chosen_service(self):
+        a = self.app
+        a._office = None
+        for key in widget.SERVICES:
+            a.S['services'][key]['enabled'] = key in ('claude', 'antigravity')
+        reading = lambda pct, **more: dict(pct=pct, **more)
+        a._usage = {'claude': {'h5': reading(38), 'week': reading(70)}, 'antigravity': {'week': reading(95)}}
+        a.S['icon'] = 'all'
+        self.assertEqual(a._icon_color(), a.dc('avoid').lower())
+        with patch.object(widget, 'save_cfg', return_value=True) as saved:
+            a._on_icon('claude')
+        saved.assert_called_once()
+        self.assertEqual(a._icon_color(), a.dc('good').lower())                      # Claude's 70, not Google's 95
+        self.assertIn('| Claude', a._ttitle().replace('  ', ' '))            # the tooltip names it first
+        a.S['show'] = 'left'
+        self.assertEqual(a._icon_color(), a.dc('good').lower())
+        self.assertEqual(a._tray_image().getpixel((32, 32))[:3], widget._rgb(a.dc('good')))
+        a._usage['claude'] = {'h5': reading(95, stale=True), 'week': reading(None, na=True)}
+        self.assertEqual(a._icon_color(), widget.NO_READING)                 # never an old reading
+        self.assertEqual(len(list(a._icon_choices())), 3)                    # all, Claude, Antigravity
+        a.S['services']['claude']['enabled'] = False
+        self.assertEqual(a._icon_color(), a.dc('avoid').lower())                     # removed: back to all
+        self.assertEqual(len(list(a._icon_choices())), 2)
 
     def test_a_month_in_the_first_row_shows_its_date(self):
         a = self.app

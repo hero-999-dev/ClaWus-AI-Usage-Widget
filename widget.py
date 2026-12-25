@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.9.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.10.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -310,7 +310,7 @@ def reveal(win):
         win.focus_set()
 
 # ── Settings ──────────────────────────────────────────────────────────────────
-DEFAULTS = dict(style='Pixel', theme='Dark', cf='Off', startup=False, show='used', alerts=True)
+DEFAULTS = dict(style='Pixel', theme='Dark', cf='Off', startup=False, show='used', alerts=True, icon='all')
 # settings that no longer exist (removed 2026-12-23), left out when an older file is loaded
 OLD_SETTINGS = ('tz_label', 'season')
 
@@ -368,6 +368,8 @@ def load_cfg():
         s['startup'] = False
     s['services'] = {k: {**_default_service_cfg(k), **(svc.get(k) or {})}
                      for k in SERVICES}
+    if s['icon'] not in ('all', *SERVICES):
+        s['icon'] = DEFAULTS['icon']
     for k in SERVICES:
         s['services'][k].pop('limits', None)      # estimated limits, used until 2.4.1
         s['services'][k].setdefault('manual', {})
@@ -458,6 +460,8 @@ def make_dot(hex_col, size=64):
     d.ellipse([p, p, size-p, size-p], fill=(r,g,b,255),
               outline=(255,255,255,180), width=2)
     return img
+
+NO_READING = '#8e8e93'      # the dot while there is no current reading
 
 def load_logo(px=28):
     # logo-small.png is logo.png at 256 px: decoding the 2000 px original took 0.3 s of every start
@@ -643,6 +647,16 @@ def orchestra_installed():
         except OSError:
             continue
     return False
+
+def blend_status(pct, color):
+    """The status colour without steps: green at 0%, yellow at 70%, red from 90%, mixed in between.
+    color gives the colour of a status in the current theme and colour filter."""
+    pct = max(0, min(90, pct))
+    low, high, start, end = ('best', 'good', 0, 70) if pct < 70 else ('good', 'avoid', 70, 90)
+    share = (pct - start) / (end - start)
+    return '#%02x%02x%02x' % tuple(round(a + (b - a) * share)
+                                   for a, b in zip(_rgb(color(low)), _rgb(color(high))))
+
 
 def status_of(pct):
     if pct >= 90: return 'avoid'
@@ -841,51 +855,84 @@ class App:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(lambda _i: tr('Limit alerts'), lambda *_: self._root.after(0, self._on_alerts),
                              checked=lambda _i: bool(self.S.get('alerts', True))),
+            pystray.MenuItem(lambda _i: tr('Icon colour follows'), pystray.Menu(self._icon_choices)),
             pystray.MenuItem(lambda _i: tr('Check for updates'),
                              lambda *_: self._root.after(0, lambda: self._look_for_update(asked=True))),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(lambda _i: tr('Quit'), self._quit))
-        self._icon = pystray.Icon('clawus', make_dot(self.dc('best')),
+        self._icon = pystray.Icon('clawus', self._tray_image(),
                                   self._ttitle(), menu)
         self._icon.run_detached()
 
-    def _worst_status(self):
-        worst = 'best'
-        rank = {'best': 0, 'good': 1, 'avoid': 2}
-        for k, cfg in self.S['services'].items():
-            if not cfg.get('enabled'):
-                continue
-            u = self._usage.get(k) or {}
-            for w, _ in self._windows(k):
-                d = u.get(w) or {}
-                if d.get('na') or d.get('stale'):
-                    continue
-                pct = d.get('pct', 0)
-                if pct is None:
-                    continue
-                st = status_of(pct)
-                if rank[st] > rank[worst]:
-                    worst = st
+    def _icon_choices(self):
+        """The menu of whose limits colour the tray icon: every service, or one."""
+        def item(value, text):
+            return pystray.MenuItem(text, lambda *_: self._root.after(0, self._on_icon, value),
+                                    checked=lambda _i: (self._icon_service() or 'all') == value, radio=True)
+        yield item('all', tr('All services'))
+        for k, cfg in list(self.S['services'].items()):
+            if cfg.get('enabled') and k in SERVICES:
+                yield item(k, SERVICES[k]['name'].replace('&', '&&'))
+
+    def _on_icon(self, value):
+        self.S['icon'] = value
+        save_cfg(self.S)
+        self._draw_icon()
+        if self._icon:
+            self._icon.update_menu()
+
+    def _icon_service(self):
+        """The service whose limits colour the icon, or None for all of them."""
+        chosen = self.S.get('icon')
+        return chosen if (self.S['services'].get(chosen) or {}).get('enabled') else None
+
+    def _icon_color(self):
+        """The colour of the fullest limit, flowing from green over yellow to red."""
+        chosen = self._icon_service()
+        if chosen:
+            pcts = self._pcts(chosen)
+        else:
+            pcts = [p for k, cfg in self.S['services'].items() if cfg.get('enabled') for p in self._pcts(k)]
+            if self._office:
+                pcts.extend(row['used'] for row in self._office.metrics['rows'] if row['fresh'])
+        return blend_status(max(pcts), self.dc) if pcts else NO_READING
+
+    def _tray_image(self):
+        return make_dot(self._icon_color())
+
+    _menu_services = None
+
+    def _draw_icon(self):
+        if not self._icon:
+            return
+        self._icon.icon = self._tray_image()
+        self._icon.title = self._ttitle()
+        offered = [(k, SERVICES[k]['name']) for k, cfg in self.S['services'].items()
+                   if cfg.get('enabled') and k in SERVICES]
+        if offered != self._menu_services:       # a service came or went: the menu lists them
+            self._menu_services = offered
+            self._icon.update_menu()
+
+    def _pcts(self, k):
+        """Every current percentage of a service, the Orchestra rows included."""
+        u = self._usage.get(k) or {}
+        pcts = [d.get('pct') for w, _ in self._windows(k)
+                for d in [u.get(w) or {}]
+                if not (d.get('na') or d.get('stale'))
+                and d.get('pct') is not None]
+        alias = 'google' if k == 'antigravity' else k
         if self._office:
-            for row in self._office.metrics['rows']:
-                if row['fresh'] and rank[status_of(row['used'])] > rank[worst]:
-                    worst = status_of(row['used'])
-        return worst
+            pcts.extend(row['used'] for row in self._office.metrics['rows']
+                        if row['provider'] == alias and row['fresh'])
+        return pcts
 
     def _ttitle(self):
         parts = []
-        for k, cfg in self.S['services'].items():
+        source = self._icon_service()
+        for k, cfg in sorted(self.S['services'].items(), key=lambda s: s[0] != source):   # the icon's first
             if not cfg.get('enabled'):
                 continue
-            u = self._usage.get(k) or {}
-            pcts = [d.get('pct') for w, _ in self._windows(k)
-                    for d in [u.get(w) or {}]
-                    if not (d.get('na') or d.get('stale'))
-                    and d.get('pct') is not None]
-            alias = 'google' if k == 'antigravity' else k
-            if self._office:
-                pcts.extend(row['used'] for row in self._office.metrics['rows']
-                            if row['provider'] == alias and row['fresh'])
+            pcts = self._pcts(k)
             name = {'antigravity': 'Google'}.get(k, SERVICES[k]['name'][:8])
             if pcts:
                 worst = max(pcts)
@@ -976,7 +1023,7 @@ class App:
     _behind = False          # True while the style that is not on screen gets built
 
     # ── the two styles, kept side by side ─────────────────────────────────────
-    _VIEW = ('_outer', '_cards', '_office', '_refresh_btn', '_sv', '_tv', '_fv', '_suv', '_lv', '_sides')
+    _VIEW = ('_outer', '_cards', '_office', '_refresh_btn', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides')
 
     def _keep_view(self):
         """Remember the widgets (and the colours they wear) of the style on screen."""
@@ -1708,9 +1755,7 @@ class App:
 
     def _after_colors(self):
         self._refresh()            # bars and status colours are drawn from self._C
-        if self._icon:
-            self._icon.icon = make_dot(self.dc(self._worst_status()))
-            self._icon.title = self._ttitle()
+        self._draw_icon()
 
     # ── screen and scale ──────────────────────────────────────────────────────
     _scale = 1               # how large the popup is drawn, 1 = 100%
@@ -2085,8 +2130,7 @@ class App:
                 remote=(getattr(self, '_remote', {}) or {}).get(key))
         self._refresh()
         if self._icon:
-            self._icon.icon = make_dot(self.dc(self._worst_status()))
-            self._icon.title = self._ttitle()
+            self._draw_icon()
             if screens.keep_icon(self._icon):
                 collectors._dbg('tray icon added again')
 

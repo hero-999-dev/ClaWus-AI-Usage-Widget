@@ -2,6 +2,8 @@ Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop sho
 
 - The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity) and shows a card for each. **Add** brings in the others, by hand if need be.
 - Cursor: newer versions of Cursor lock their sign-in, so ClaWus cannot read the usage. The card says so, and you can enter the numbers by hand.
+- New in 2.10.0: the tray icon flows from green over yellow to red instead of changing in steps, and its colour can follow one service instead of all of them. Right-click the icon, **Icon colour follows**.
+- Fixed in 2.10.0: choosing a language at the top of the window works. In 2.9.0 the choice had no effect.
 - New in 2.9.0: ClaWus speaks English, Turkish, German, Spanish, French, Italian, Polish and Portuguese. It starts in the language of Windows; change it at the top of the window.
 - Fixed in 2.9.0: Mistral shows no empty rows for limits its plan does not have, a monthly Cursor limit in the first row shows its date, and an Antigravity reading that hangs is asked again.
 - Since 2.8.0: the popup opens on the screen where you clicked the tray icon, sharp and in the right size at every Windows scaling, and the tray icon comes back if Windows loses it.
