@@ -4,6 +4,8 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 
 **[Download for Windows](https://github.com/hero-999-dev/ClaWus-AI-Usage-Widget/releases/latest)** · [Guide in eight languages](https://hero-999-dev.github.io/ClaWus-AI-Usage-Widget/)
 
+[![Support the dev](https://img.shields.io/badge/Support%20the%20dev-ffdd00?style=flat-square&logo=buymeacoffee&logoColor=000000)](https://buymeacoffee.com/hero999)
+
 ![The ClaWus window with four services and example numbers](screenshot.png)
 
 *The numbers in the picture are made up.*
