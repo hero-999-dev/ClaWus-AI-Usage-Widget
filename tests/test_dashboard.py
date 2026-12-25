@@ -198,6 +198,35 @@ class WidgetLayout(unittest.TestCase):
         now = {v.lower() for v in a._C.values()}
         self.assertFalse(worn & (gone - now))
 
+    def test_the_language_changes_at_once_and_is_kept(self):
+        a = self.app
+        self.addCleanup(widget.language.use, 'en')
+        for key in ('codex', 'cursor', 'mistral'):
+            a.S['services'][key]['enabled'] = False        # two columns, the tightest settings row
+        a._orchestra = False
+        a._relayout()
+        with patch.object(widget, 'save_cfg', return_value=True) as saved:
+            for code in widget.language.NAMES:
+                a._langv.set(code)
+                a._on_language()
+                for style in widget.STYLES:
+                    a.S['style'] = style
+                    a._rebuild()
+                    a._pop.update_idletasks()
+                    self.assertLessEqual(a._outer.winfo_reqwidth(), a._W, (code, style))
+        self.assertEqual(saved.call_count, len(widget.language.NAMES) - 1)      # English was on already
+        self.assertEqual(a.S['lang'], 'pt')
+        self.assertIn('resta', a._cards['claude']['chip'].cget('text') + widget.tr('{}% left', 5))
+
+    def test_a_month_in_the_first_row_shows_its_date(self):
+        a = self.app
+        a._remote = {'cursor': {'h5': dict(pct=22, period='month', label='Auto')}}
+        when = datetime(2027, 1, 6, 11, 38)
+        a._usage = {'cursor': {'h5': dict(pct=22, reset_l=when, stale=False)}}
+        with patch.object(widget, 'now_local', return_value=datetime(2026, 12, 25), create=True):
+            a._refresh_cards()
+        self.assertIn('06 Jan', a._cards['cursor']['rows']['h5']['info'].cget('text'))
+
     def test_a_switched_off_service_loses_its_card_and_comes_back(self):
         a = self.app
         before = copy.deepcopy(a.S['services'])

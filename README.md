@@ -1,4 +1,4 @@
-# ClaWus 2.8.0
+# ClaWus 2.9.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window.
 
@@ -109,6 +109,7 @@ ClaWus asks GitHub for a newer release half a minute after its start and then da
 | `collectors.py` | Incremental activity readers, service quotas, backoff and timing |
 | `office_dashboard.py` | Orchestra summary, detail table and manual-reading validation |
 | `office_bridge.py` | Allow-listed data contract, window normalization and atomic writes |
+| `language.py` | The words of the app in eight languages |
 | `pace.py` | Pace of a limit and which readings deserve a message |
 | `updater.py` | Newer release: find, download, verify, start the Setup |
 | `settings.json` | Local preferences, schema 5 |

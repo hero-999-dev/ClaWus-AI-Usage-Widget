@@ -35,7 +35,7 @@ def drop_snapshot():
         pass
 
 
-VERSION = '2.8.0'
+VERSION = '2.9.0'
 
 
 def _dbg(msg):
@@ -796,6 +796,25 @@ def agy_buckets(data):
     return out
 
 
+def _run(command, timeout, cwd):
+    """(stdout, exit code) of a console program. On time-out it is ended with the programs it started:
+    a child left behind keeps the pipe open, and waiting for that has no end."""
+    import subprocess
+    quiet = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    with subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, creationflags=quiet) as p:
+        try:
+            return p.communicate(timeout=timeout)[0], p.returncode
+        except subprocess.TimeoutExpired:
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/PID', str(p.pid), '/T', '/F'], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False,
+                               creationflags=quiet)
+            p.kill()
+            p.stdout.close()
+            raise
+
+
 def _agy_cli_usage():
     import shutil
     import subprocess
@@ -806,13 +825,15 @@ def _agy_cli_usage():
     if not binary or not os.path.isabs(binary):
         return None
     try:
-        result = subprocess.run([binary, 'usage', '--json'], cwd=str(Path(binary).parent),
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=40, check=False,
-            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        if result.returncode or len(result.stdout) > 512*1024:
-            _dbg(f'agy usage failed: exit code {result.returncode}')
+        command = [binary, 'usage', '--json'], 20, str(Path(binary).parent)      # it answers in 4 to 6 seconds
+        try:
+            stdout, code = _run(*command)
+        except subprocess.TimeoutExpired:
+            stdout, code = _run(*command)                # now and then it hangs; the next one answers
+        if code or len(stdout) > 512*1024:
+            _dbg(f'agy usage failed: exit code {code}')
             return None
-        found = agy_buckets(json.loads(result.stdout.decode('utf-8-sig')))
+        found = agy_buckets(json.loads(stdout.decode('utf-8-sig')))
         if not found:
             _dbg('agy usage failed: no limits in its answer')
         return found

@@ -2,6 +2,8 @@
 import calendar
 import datetime
 
+from language import tr
+
 LEVELS = (80, 95)            # percent used that are announced
 RENEWED = 10                 # points below the lowest level that count as available again
 
@@ -53,16 +55,16 @@ def explain(passed, pct, empty='', left=False):
     """The note for a bar with a line on it, in plain sentences: the limit, the line, what to expect."""
     time_, used = round(passed * 100), round(pct)
     if left:
-        lines = [f'You have {max(0, 100 - used)}% of this limit left.',
-                 f'The white line is the time: {100 - time_}% is left until the reset.']
+        lines = [tr('You have {}% of this limit left.', max(0, 100 - used)),
+                 tr('The line is the time: {}% is left until the reset.', 100 - time_)]
     else:
-        lines = [f'You have used {used}% of this limit.', f'The white line is the time: {time_}% has passed.']
+        lines = [tr('You have used {}% of this limit.', used), tr('The line is the time: {}% has passed.', time_)]
     if used >= 100:
-        lines.append('You can use it again after the reset.')
+        lines.append(tr('You can use it again after the reset.'))
     elif empty:
-        lines.append(f'At this speed, your limit runs out at about {empty}.')
+        lines.append(tr('At this speed, your limit runs out at about {}.', empty))
     elif passed < .1:
-        lines.append('It is too early to say how long it will last.')
+        lines.append(tr('It is too early to say how long it will last.'))
     else:
-        lines.append('At this speed, your limit lasts until the reset.')
+        lines.append(tr('At this speed, your limit lasts until the reset.'))
     return '\n'.join(lines)

@@ -40,7 +40,7 @@ class PaceTests(unittest.TestCase):
 
     def test_the_line_is_explained(self):
         self.assertEqual(pace.explain(.5, 92, '20:06'), 'You have used 92% of this limit.\n'
-                         'The white line is the time: 50% has passed.\nAt this speed, your limit runs out at about 20:06.')
+                         'The line is the time: 50% has passed.\nAt this speed, your limit runs out at about 20:06.')
         self.assertIn('lasts until the reset', pace.explain(.5, 10))
         self.assertIn('too early', pace.explain(.05, 9))
         self.assertIn('again after the reset', pace.explain(.9, 100))

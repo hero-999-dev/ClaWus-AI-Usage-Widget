@@ -2,8 +2,10 @@
 from datetime import datetime, timedelta, timezone
 import time
 
+import language
 import office_bridge as bridge
 import screens
+from language import tr
 
 NAMES = {'claude': 'Claude', 'codex': 'Codex', 'google': 'Antigravity', 'mistral': 'Mistral',
          'cursor': 'Cursor'}
@@ -112,7 +114,7 @@ class Panel:
         title.pack(fill='x')
         tk.Label(title, text='PIXEL AI ORCHESTRA' if owner._pixel else 'Pixel AI Orchestra', bg=c['card'],
                  fg=c['accent'], font=(f, 10, 'bold')).pack(side='left')
-        tk.Button(title, text='All windows  ›', font=(f, 9, 'bold'), command=self.details,
+        tk.Button(title, text=tr('All windows') + '  ›', font=(f, 9, 'bold'), command=self.details,
                   activebackground=c['accent'], activeforeground=c['on_accent'], padx=10,
                   bg=c['accent'], fg=c['on_accent'], bd=0, cursor='hand2').pack(side='right')
         # a panel with a row of its own is wide and low: its text stands in three blocks side by side
@@ -131,7 +133,7 @@ class Panel:
         self.when = tk.Label(second, text='', font=(f, 9 - small), bg=c['card'], fg=c['muted'],
                              justify='left', wraplength=298)
         self.when.pack(anchor='w', pady=(3, 0))
-        self.hosts = tk.Label(third, text='GLM uses Mistral · Grok uses Cursor',
+        self.hosts = tk.Label(third, text=tr('GLM uses Mistral · Grok uses Cursor'),
                               font=(f, 9 - small), bg=c['card'], fg=c['text'], justify='left', wraplength=298)
         self.hosts.pack(anchor='w', pady=(6, 0))
         self.cursor = tk.Label(third, text='', font=(f, 8), bg=c['card'], fg=c['muted'],
@@ -142,24 +144,23 @@ class Panel:
         tz, fmt = self.owner.S['tz_off'], self.owner.S['use24']
         data = summary(bridge.read_json(bridge.target()), tz=tz)
         self.metrics = data
-        self.total.config(text=(f"{data['sources']} sources · {data['count']} current"
-                                f" · {data['stale']} stale"))
-        from_time = self._date(data['at']) if data['at'] else 'waiting for data'
+        self.total.config(text=tr('{} sources · {} current · {} stale', data['sources'], data['count'], data['stale']))
+        from_time = self._date(data['at']) if data['at'] else tr('waiting for data')
         next_item = data['next']
-        reset = (f"{next_item[1]} · {self._date(next_item[0])}" if next_item else 'unknown')
-        self.when.config(text=f'Latest reading  {from_time}\nNext reset  {reset}')
+        reset = (f"{next_item[1]} · {self._date(next_item[0])}" if next_item else tr('unknown'))
+        self.when.config(text=tr('Latest reading  {}\nNext reset  {}', from_time, reset))
         cursor = next(row for row in data['rows'] if row['provider'] == 'cursor')
         note = 'Cursor signed out. Office checks the CLI.' if (
             cursor['state'] == 'Dashboard signed out') else 'Only quota readings are shared.'
         if cursor['state'] == 'CLI-managed login':
             note = 'Cursor limits are in Cursor Usage.'
-        self.cursor.config(text=note)
+        self.cursor.config(text=tr(note))
         if self.dialog and self.dialog.winfo_exists() and self.last != (data, tz, fmt):
             self._fill_table()
         self.last = (data, tz, fmt)
 
     def _date(self, dt):
-        return dt.strftime('%d %b %H:%M' if self.owner.S['use24'] else '%d %b %I:%M %p') if dt else '—'
+        return f"{language.day(dt)} {dt.strftime('%H:%M' if self.owner.S['use24'] else '%I:%M %p')}" if dt else '—'
 
     def close(self, *_):
         if self.dialog and self.dialog.winfo_exists():
@@ -184,9 +185,9 @@ class Panel:
         dlg.protocol('WM_DELETE_WINDOW', self.close)
         top = tk.Frame(dlg, bg=c['bg'])
         top.pack(fill='x', padx=16, pady=(13, 9))
-        tk.Label(top, text='Shared quota windows', fg=c['text'], bg=c['bg'],
+        tk.Label(top, text=tr('Shared quota windows'), fg=c['text'], bg=c['bg'],
                  font=(f, 13, 'bold')).pack(side='left')
-        tk.Button(top, text='Close', font=(f, 9, 'bold'), padx=12, pady=4, bd=0,
+        tk.Button(top, text=tr('Close'), font=(f, 9, 'bold'), padx=12, pady=4, bd=0,
                   bg=c['accent'], fg=c['on_accent'], activebackground=c['accent'],
                   activeforeground=c['on_accent'], cursor='hand2', command=self.close).pack(side='right')
         view = tk.Frame(dlg, bg=c['bg'])
@@ -203,7 +204,7 @@ class Panel:
         dlg.bind('<MouseWheel>', lambda e: cv.yview_scroll(-1 if e.delta > 0 else 1, 'units'))
         cv.bind('<Configure>', lambda _e: self._fill_table())
         self._fill_table()
-        tk.Label(dlg, text='Times follow Windows. Only current readings count toward the summary.',
+        tk.Label(dlg, text=tr('Times follow Windows. Only current readings count toward the summary.'),
                  bg=c['bg'], fg=c['muted'], font=(f, 9), anchor='w').pack(fill='x', padx=16, pady=(5, 14))
         px = self.owner._px
         screens.scale_tree(dlg, self.owner._scale)
@@ -236,13 +237,14 @@ class Panel:
                 cells.append((str(value), fonts[strong], fg))
             lines.append((c['border'] if idx == 0 else c['card'] if idx % 2 else c['bg'], cells))
         left = self.owner.S.get('show') == 'left'
-        line(0, ['Plan', 'Scope', 'Window', 'Left' if left else 'Used', 'Spend / cap', 'Reset', 'Measured', 'Source / status'])
+        line(0, [tr(t) for t in ('Plan', 'Scope', 'Window', 'Left' if left else 'Used', 'Spend / cap', 'Reset',
+                                 'Measured', 'Source / status')])
         for idx, row in enumerate(self.metrics['rows'], 1):
             used = row.get('used')
             pct = '—' if used is None else f'{round(max(0, 100 - used), 3) if left else used:g}%'
             color = c['muted'] if not row['fresh'] else c['avoid' if used >= 90 else 'good' if used >= 70 else 'best']
-            line(idx, [row['name'], row.get('scope', '—'), row.get('period', '—'), pct, row.get('money') or '—',
-                       self._date(row.get('reset')), self._date(row.get('observed')), row['state']], color)
+            line(idx, [row['name'], tr(row.get('scope', '—')), tr(row.get('period', '—')), pct, row.get('money') or '—',
+                       self._date(row.get('reset')), self._date(row.get('observed')), tr(row['state'])], color)
         widths = [max(font.measure(text) for text, font, _fg in column) + px(18)
                   for column in zip(*(cells for _bg, cells in lines))]
         self.need = sum(widths), height * len(lines)

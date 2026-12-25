@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.8.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.9.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -37,12 +37,14 @@ except ImportError as _e:
     raise SystemExit(1)
 
 import collectors
+import language
 import office_bridge
 import office_dashboard
 import pace
 import screens
 import updater
 import copy
+from language import tr
 
 # Frozen (PyInstaller exe): keep settings.json beside the exe so they
 # persist; fall back to the bundle dir for the bundled logo.
@@ -131,6 +133,7 @@ OLD_FILTERS = {'None': 'Off', 'Deuteranopia (green-weak)': 'Weak green', 'Weak g
 
 # Hover help for the settings row.
 SETTING_HELP = {
+    'Language': 'The language of ClaWus',
     'Startup': 'Start ClaWus when Windows starts',
     'Style': 'The shape of the popup.\nPixel: mono font, block bars.\nClassic: Segoe UI, smooth bars.',
     'Theme': 'The colours of the popup. Every theme works with both styles.\n'
@@ -267,7 +270,8 @@ ROW_LABELS = {'claude': {'month': 'Fable'}, 'antigravity': {'month': 'Argon'},
               'codex': {'month': 'Credits'}}
 WINDOWS = [('h5', '5h'), ('week', 'Weekly'), ('month', 'Monthly')]
 # windows a plan does not have; a live reading for one still shows it
-NO_WINDOW = {('codex', 'Pro'): ('h5',)}
+NO_WINDOW = {('codex', 'Pro'): ('h5',),
+             **{('mistral', plan): ('h5', 'week') for plan in SERVICES['mistral']['plans']}}
 
 
 def plan_windows(key, plan):
@@ -343,6 +347,9 @@ def load_cfg():
         s['cf'] = DEFAULTS['cf']
     if s['show'] not in ('used', 'left'):
         s['show'] = DEFAULTS['show']
+    if s.get('lang') not in language.NAMES:
+        s['lang'] = language.system()
+    language.use(s['lang'])
     s['tz_off'], s['use24'] = local_offset(), windows_24h()
     svc = d.get('services') if d.get('schema') == SCHEMA else None
     svc = svc or {}
@@ -426,15 +433,15 @@ def fmt_clock(dt, u24):
     return f"{h-12}:{m} PM"
 
 def fmt_dt_short(dt, u24):
-    day = dt.strftime('%d %b')
-    return f"{day} {fmt_clock(dt, u24)}"
+    return f"{language.day(dt)} {fmt_clock(dt, u24)}"
 
 def fmt_countdown(delta):
     sec = int(delta.total_seconds())
     if sec < 0: sec = 0
-    if sec < 3600:              return f"{sec // 60}m"
-    if sec < 86400:             return f"{sec // 3600}h {((sec % 3600) // 60)}m"
-    return f"{sec // 86400}d {(sec % 86400) // 3600}h"
+    span = language.span
+    if sec < 3600:              return span(sec // 60, 'm')
+    if sec < 86400:             return f"{span(sec // 3600, 'h')} {span((sec % 3600) // 60, 'm')}"
+    return f"{span(sec // 86400, 'd')} {span((sec % 86400) // 3600, 'h')}"
 
 def parse_reset(text):
     """Parse 'YYYY-MM-DD HH:MM' into a naive local datetime, or None."""
@@ -784,10 +791,20 @@ class App:
 
     _combos = ()
 
-    def _combo(self, parent, var, values, width):
-        """A drop-down in the popup's font and colours, its open list included."""
-        cb = ttk.Combobox(parent, textvariable=var, values=values, state='readonly',
+    def _combo(self, parent, var, values, width, words=None):
+        """A drop-down in the popup's font and colours, its open list included. `words` turns a value
+        into the text to show; `var` keeps the value itself."""
+        shown = var
+        if words:
+            text = {v: words(v) for v in values}
+            value = {t: v for v, t in text.items()}
+            shown = tk.StringVar(master=parent, value=text.get(var.get(), var.get()))
+            shown.trace_add('write', lambda *_: value[shown.get()] != var.get() and var.set(value[shown.get()]))
+            var.trace_add('write', lambda *_: text[var.get()] != shown.get() and shown.set(text[var.get()]))
+            values, width = list(value), max(width, *map(len, value))
+        cb = ttk.Combobox(parent, textvariable=shown, values=values, state='readonly',
                           width=width, font=(self._F, 9))
+        cb.shown = shown                     # Tk forgets a variable once Python lets go of it
 
         def dress():
             C = self._C
@@ -819,15 +836,15 @@ class App:
     # ── tray ──────────────────────────────────────────────────────────────────
     def _start_tray(self):
         menu = pystray.Menu(
-            pystray.MenuItem('Open / Close', self._tray_click, default=True),
-            pystray.MenuItem('Refresh now', self._tray_refresh),
+            pystray.MenuItem(lambda _i: tr('Open / Close'), self._tray_click, default=True),
+            pystray.MenuItem(lambda _i: tr('Refresh now'), self._tray_refresh),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem('Limit alerts', lambda *_: self._root.after(0, self._on_alerts),
+            pystray.MenuItem(lambda _i: tr('Limit alerts'), lambda *_: self._root.after(0, self._on_alerts),
                              checked=lambda _i: bool(self.S.get('alerts', True))),
-            pystray.MenuItem('Check for updates',
+            pystray.MenuItem(lambda _i: tr('Check for updates'),
                              lambda *_: self._root.after(0, lambda: self._look_for_update(asked=True))),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem('Quit', self._quit))
+            pystray.MenuItem(lambda _i: tr('Quit'), self._quit))
         self._icon = pystray.Icon('clawus', make_dot(self.dc('best')),
                                   self._ttitle(), menu)
         self._icon.run_detached()
@@ -872,11 +889,11 @@ class App:
             name = {'antigravity': 'Google'}.get(k, SERVICES[k]['name'][:8])
             if pcts:
                 worst = max(pcts)
-                parts.append(f"{name} {max(0, 100 - worst):.0f}% left" if self.S.get('show') == 'left'
+                parts.append(f"{name} {tr('{}% left', round(max(0, 100 - worst)))}" if self.S.get('show') == 'left'
                              else f"{name} {worst:.0f}%")
             else:
                 parts.append(f"{name} —")
-        return f"ClaWus  |  {' · '.join(parts) if parts else 'AI limits'}"[:127]      # Windows' limit
+        return f"ClaWus  |  {' · '.join(parts) if parts else tr('AI limits')}"[:127]      # Windows' limit
 
     def _tray_click(self, *_):
         self._clicked = screens.cursor()         # now: the mouse is on the icon, so this is its screen
@@ -1047,6 +1064,12 @@ class App:
                       activebackground=C['card'])
         x.pack(fill='both', expand=True)
 
+        self._langv = tk.StringVar(value=language.current)
+        lang = self._combo(h, self._langv, list(language.NAMES), 9, language.NAMES.get)
+        lang.pack(side='right', padx=(0,8))
+        lang.bind('<<ComboboxSelected>>', self._on_language)
+        self._hover_help(lang, SETTING_HELP['Language'])
+
         update = self._framed(h, '', self._do_update, width=13)
         update.master.pack_forget()
         self._update_btns = [*getattr(self, '_update_btns', []), update]
@@ -1103,7 +1126,7 @@ class App:
             self._office = office_dashboard.Panel(self, grid, row, col, cols-col)
             return
         if not keys:
-            tk.Label(grid, text='No services yet. Choose one under Add.', font=(self._F, 10),
+            tk.Label(grid, text=tr('No services yet. Choose one under Add.'), font=(self._F, 10),
                      fg=C['muted'], bg=C['bg'], pady=24).grid(row=0, column=0, columnspan=cols)
         # never on screen: the tray still counts the windows that do not fit on the cards
         self._office = office_dashboard.Panel(self, tk.Frame(p), 0, 0, 1)
@@ -1119,7 +1142,7 @@ class App:
         self._cards.setdefault(key, {})['dot'] = dot
         tk.Label(head, text=s['name'], font=(self._F,10,'bold'),
                  fg=C['text'], bg=C['card']).pack(side='left', padx=(6,4))
-        mode = 'auto' if cfg['mode'] == 'auto' else 'manual'
+        mode = tr('auto' if cfg['mode'] == 'auto' else 'manual')
         if self._pixel:
             chip = tk.Label(head, text=f"[{cfg['plan']} · {mode}]",
                             font=(self._F,8), fg=C['accent2'], bg=C['card'])
@@ -1146,7 +1169,7 @@ class App:
             slot.pack(fill='x', expand=True)
             row = tk.Frame(slot, bg=C['card'])
             row.pack(fill='x', pady=(5,0))
-            lab = tk.Label(row, text=wl, font=(self._F,9,'bold'),
+            lab = tk.Label(row, text=tr(wl), font=(self._F,9,'bold'),
                            fg=C['muted'], bg=C['card'], width=7, anchor='w')
             lab.pack(side='left')
             pct = tk.Label(row, text='—', font=(self._F,9,'bold'),
@@ -1183,13 +1206,13 @@ class App:
             f.grid(row=0, column=col)
             return f
 
-        def combo(name, var, values, width, changed, label=True):
+        def combo(name, var, values, width, changed, label=True, words=None):
             f = item()
             if label:
-                lab = tk.Label(f, text=name, font=(self._F,9), fg=C['text'], bg=C['card'])
+                lab = tk.Label(f, text=tr(name), font=(self._F,9), fg=C['text'], bg=C['card'])
                 lab.pack(side='left', padx=(0,5))
                 self._hover_help(lab, SETTING_HELP[name])
-            cb = self._combo(f, var, values, width)
+            cb = self._combo(f, var, values, width, words)
             cb.pack(side='left')
             cb.bind('<<ComboboxSelected>>', changed)
             self._hover_help(cb, SETTING_HELP[name])
@@ -1197,14 +1220,15 @@ class App:
         self._sv = tk.StringVar(value=self.S.get('style', 'Pixel'))
         combo('Style', self._sv, STYLES, 7, self._on_style, wide)
         self._tv = tk.StringVar(value=self.S['theme'])
-        combo('Theme', self._tv, THEME_NAMES, 11, self._on_theme, wide)
+        combo('Theme', self._tv, THEME_NAMES, 11 if wide else 9, self._on_theme, wide)
         self._fv = tk.StringVar(value=self.S['cf'])
-        combo('Filter', self._fv, list(FILTERS), 13, self._on_filter)
+        combo('Filter', self._fv, list(FILTERS), 13, self._on_filter, wide,
+              words=lambda v: f"{tr('Filter')}: {tr(v)}" if v == 'Off' and not wide else tr(v))
 
         f = item()
         self._lv = tk.BooleanVar(value=self.S['show'] == 'left')
-        used = tk.Label(f, text='Used', font=(self._F,9), bg=C['card'], cursor='hand2')
-        left = tk.Label(f, text='Left', font=(self._F,9), bg=C['card'], cursor='hand2')
+        used = tk.Label(f, text=tr('Used'), font=(self._F,9), bg=C['card'], cursor='hand2')
+        left = tk.Label(f, text=tr('Left'), font=(self._F,9), bg=C['card'], cursor='hand2')
         pill = self._check(f, '', self._lv, self._on_show, self._pills)
         for part in (used, pill, left):
             part.pack(side='left')
@@ -1215,12 +1239,12 @@ class App:
         self._show_side()
 
         self._suv = tk.BooleanVar(value=self.S['startup'])
-        tick = self._check(item(), 'Start with Windows' if wide else 'Startup', self._suv, self._on_startup)
+        tick = self._check(item(), tr('Start with Windows' if wide else 'Startup'), self._suv, self._on_startup)
         tick.pack()
         self._hover_help(tick, SETTING_HELP['Startup'])
-        add = self._framed(item(), 'Add ▾', lambda: self._add_menu(add), 6)
+        add = self._framed(item(), tr('Add') + ' ▾', lambda: self._add_menu(add), 6)
         self._hover_help(add, 'Show another service, or enter one by hand')
-        self._refresh_btn = self._framed(item(), 'Refresh', self._check_again)
+        self._refresh_btn = self._framed(item(), tr('Refresh'), self._check_again)
 
     def _hidden(self):
         return [k for k in SERVICES if k not in self._shown()]
@@ -1234,11 +1258,11 @@ class App:
         win.overrideredirect(True)
         win.attributes('-topmost', True)
         found = collectors.installed()
-        rows = [(SERVICES[k]['name'], '' if is_own(k) else {'login': 'found', 'program': 'not signed in'}.get(found.get(k), 'by hand'),
+        rows = [(SERVICES[k]['name'], '' if is_own(k) else tr({'login': 'found', 'program': 'not signed in'}.get(found.get(k), 'by hand')),
                  lambda k=k: self._add_service(k) if is_own(k) or k in found else self._open_config(k, adding=True))
                 for k in sorted(self._hidden(), key=lambda k: ('login', 'program').index(found[k]) if k in found else 2)]
         if len(SERVICES) < MAX_SERVICES:
-            rows.append(('Other…', 'by hand', lambda: self._open_config(self._new_key(), adding=True)))
+            rows.append((tr('Other…'), tr('by hand'), lambda: self._open_config(self._new_key(), adding=True)))
         for text, note, command in rows:
             row = tk.Frame(win, bg=C['bg'], cursor='hand2')
             row.pack(fill='x')
@@ -1288,7 +1312,7 @@ class App:
         if save_cfg(self.S) is False:
             from tkinter import messagebox
             self.S['services'][key] = before
-            messagebox.showerror('ClaWus', 'Could not save your settings.', parent=self._pop)
+            messagebox.showerror('ClaWus', tr('Could not save your settings.'), parent=self._pop)
             return
         self._scan_generation += 1
         getattr(self, '_remote', {}).pop(key, None)
@@ -1307,7 +1331,7 @@ class App:
 
     def _framed(self, parent, text, command, width=8):
         """A quiet button with a thin frame."""
-        C = self._C
+        C, width = self._C, max(width, len(text))
         frame = tk.Frame(parent, bg=C['muted'], padx=1, pady=1)
         frame.pack(side='right')
         button = tk.Button(frame, text=text, width=width, bd=0, relief='flat', font=(self._F,9), fg=C['text'],
@@ -1332,7 +1356,7 @@ class App:
 
         def show():
             self._tip_job = None
-            note = text() if callable(text) else text
+            note = text() if callable(text) else tr(text)
             if not note or not over():
                 return
             C = self._C            # read now: a theme change recolours without a rebuild
@@ -1384,7 +1408,7 @@ class App:
         C = self._C
         dlg = tk.Toplevel(self._pop)
         dlg.withdraw()
-        dlg.title('ClaWus Limits')
+        dlg.title(tr('ClaWus Limits'))
         dlg.configure(bg=C['bg'])
         dlg.resizable(False, False)
         dlg.attributes('-topmost', True)
@@ -1397,7 +1421,7 @@ class App:
 
         top = tk.Frame(dlg, bg=C['bg'])
         top.pack(fill='x', padx=16, pady=(14,8))
-        tk.Label(top, text='Name' if new else 'Service', font=(self._F,10,'bold'),
+        tk.Label(top, text=tr('Name' if new else 'Service'), font=(self._F,10,'bold'),
                  fg=C['accent'], bg=C['bg']).pack(side='left')
         self._cfg_svc = tk.StringVar(value=key)
         names = {s['name']: k for k, s in SERVICES.items()}
@@ -1421,11 +1445,11 @@ class App:
 
         btns = tk.Frame(dlg, bg=C['bg'])
         btns.pack(fill='x', padx=16, pady=(10,14))
-        tk.Button(btns, text='Save', width=8, font=(self._F,9,'bold'), bd=0, pady=2,
+        tk.Button(btns, text=tr('Save'), width=max(8, len(tr('Save'))), font=(self._F,9,'bold'), bd=0, pady=2,
                   bg=C['accent'], fg=C['on_accent'], cursor='hand2',
                   activebackground=C['accent'], activeforeground=C['on_accent'],
                   command=self._save_config).pack(side='right', padx=(8,0))
-        self._framed(btns, 'Cancel', dlg.destroy)
+        self._framed(btns, tr('Cancel'), dlg.destroy)
         screens.scale_tree(dlg, self._scale)
         self._title_bar(dlg)
         dlg.update_idletasks()
@@ -1469,27 +1493,27 @@ class App:
         plan = tk.StringVar(value=cfg.get('plan', s['default_plan']))
 
         row = tk.Frame(page, bg=C['card']); row.pack(fill='x', pady=3)
-        self._check(row, 'Enabled', en).pack(side='left')
+        self._check(row, tr('Enabled'), en).pack(side='left')
         if is_own(key):
             if key in SERVICES:
-                self._framed(row, 'Remove', lambda: self._remove_own(key))
+                self._framed(row, tr('Remove'), lambda: self._remove_own(key))
         else:
-            tk.Label(row, text='   Mode', font=(self._F,9), fg=C['muted'],
+            tk.Label(row, text='   ' + tr('Mode'), font=(self._F,9), fg=C['muted'],
                      bg=C['card']).pack(side='left', padx=(16,4))
-            mcb = self._combo(row, mode, ['auto', 'manual'], 8)
+            mcb = self._combo(row, mode, ['auto', 'manual'], 8, tr)
             mcb.pack(side='left')
             mcb.bind('<<ComboboxSelected>>', lambda e: self._change_mode())
-            tk.Label(row, text='   Plan', font=(self._F,9), fg=C['muted'],
+            tk.Label(row, text='   ' + tr('Plan'), font=(self._F,9), fg=C['muted'],
                      bg=C['card']).pack(side='left', padx=(16,4))
             pcb = self._combo(row, plan, list(s['plans']), 10)
             pcb.pack(side='left')
             pcb.bind('<<ComboboxSelected>>', lambda e: self._change_mode())      # another plan can have other windows
         self._cfg_vars.update(en=en, mode=mode, plan=plan)
 
-        hint = ('Limits come from the provider.' if mode.get() == 'auto' else
-                'ClaWus cannot read this service. ' * is_own(key) +
-                'Enter the percentage already used. Saving confirms the readings now. '
-                'Leave both fields blank for a window without data.')
+        hint = (tr('Limits come from the provider.') if mode.get() == 'auto' else
+                (tr('ClaWus cannot read this service.') + ' ') * is_own(key) +
+                tr('Enter the percentage already used. Saving confirms the readings now. '
+                   'Leave both fields blank for a window without data.'))
         tk.Label(page, text=hint, font=(self._F,8),
                  fg=C['muted'], bg=C['card'], wraplength=400, justify='left'
                  ).pack(anchor='w', pady=(4,6))
@@ -1498,24 +1522,24 @@ class App:
         if mode.get() == 'manual':
             mrow = tk.Frame(page, bg=C['card'])
             mrow.pack(fill='x', pady=(10,0))
-            tk.Label(mrow, text='Current window state (manual)',
+            tk.Label(mrow, text=tr('Current window state (manual)'),
                      font=(self._F,9,'bold'), fg=C['text'], bg=C['card']
                      ).pack(anchor='w')
             mg = tk.Frame(page, bg=C['card'])
             mg.pack(fill='x')
-            tk.Label(mg, text='window', font=(self._F,8,'bold'),
+            tk.Label(mg, text=tr('window'), font=(self._F,8,'bold'),
                      fg=C['muted'], bg=C['card'], width=8
                      ).grid(row=0, column=0, sticky='w')
-            tk.Label(mg, text='% used', font=(self._F,8,'bold'),
-                     fg=C['muted'], bg=C['card'], width=8
+            tk.Label(mg, text=tr('% used'), font=(self._F,8,'bold'),
+                     fg=C['muted'], bg=C['card'], width=max(8, len(tr('% used')))
                      ).grid(row=0, column=1)
-            tk.Label(mg, text='resets at  (YYYY-MM-DD HH:MM)',
+            tk.Label(mg, text=tr('resets at  (YYYY-MM-DD HH:MM)'),
                      font=(self._F,8,'bold'), fg=C['muted'], bg=C['card']
                      ).grid(row=0, column=2, sticky='w')
             self._cfg_vars['manual'] = {}
             for i, (w, wlabel) in enumerate(windows):
                 m = cfg['manual'].get(w) or {}
-                tk.Label(mg, text=wlabel, font=(self._F,9),
+                tk.Label(mg, text=tr(wlabel), font=(self._F,9),
                          fg=C['muted'], bg=C['card'], width=8, anchor='w'
                          ).grid(row=i+1, column=0, sticky='w', pady=2)
                 known = m.get('observed') or m.get('draft') or m.get('pct')
@@ -1540,7 +1564,7 @@ class App:
         if new:
             cfg['name'] = name = ' '.join(self._cfg_name.get().split())
             if not 0 < len(name) <= 20 or name.casefold() in (s['name'].casefold() for s in SERVICES.values()):
-                messagebox.showwarning('ClaWus', 'Give the service a name of its own, up to 20 characters.',
+                messagebox.showwarning('ClaWus', tr('Give the service a name of its own, up to 20 characters.'),
                                        parent=self._cfg_dlg)
                 return
         cfg.update(enabled=bool(v['en'].get()), mode=v['mode'].get(), plan=v['plan'].get())
@@ -1552,7 +1576,7 @@ class App:
                 for w in NO_WINDOW.get((key, cfg['plan']), ()):
                     cfg['manual'][w] = office_dashboard.manual_entry('', '', at)
         except ValueError as exc:
-            messagebox.showwarning('ClaWus', str(exc), parent=self._cfg_dlg)
+            messagebox.showwarning('ClaWus', tr(str(exc)), parent=self._cfg_dlg)
             return
         self.S['services'][key] = cfg
         if save_cfg(self.S) is False:
@@ -1560,7 +1584,7 @@ class App:
                 del self.S['services'][key]
             else:
                 self.S['services'][key] = before
-            messagebox.showerror('ClaWus', 'Could not save your settings.', parent=self._cfg_dlg)
+            messagebox.showerror('ClaWus', tr('Could not save your settings.'), parent=self._cfg_dlg)
             return
         if new:
             SERVICES[key] = dict(OWN, name=cfg['name'])
@@ -1583,7 +1607,7 @@ class App:
         if save_cfg(self.S) is False:
             from tkinter import messagebox
             self.S['services'][key] = gone
-            messagebox.showerror('ClaWus', 'Could not save your settings.', parent=self._cfg_dlg)
+            messagebox.showerror('ClaWus', tr('Could not save your settings.'), parent=self._cfg_dlg)
             return
         self._cfg_dlg.destroy()
         SERVICES.pop(key, None)
@@ -1621,6 +1645,17 @@ class App:
     def _on_startup(self, *_):
         self.S['startup'] = self._suv.get()
         set_startup(self.S['startup']); save_cfg(self.S)
+
+    def _on_language(self, *_):
+        if self._langv.get() == language.current:
+            return
+        self.S['lang'] = self._langv.get()
+        language.use(self.S['lang'])
+        save_cfg(self.S)
+        self._relayout()
+        self._recompute()
+        if self._icon:
+            self._icon.update_menu()
 
     def _rebuild(self):
         """Style change: the shapes differ. Each style is built once and then only raised."""
@@ -1928,14 +1963,14 @@ class App:
                 mine[w], news = pace.alert(mine.get(w), pct)
                 if not news:
                     continue
-                amount = f"{max(0, 100 - pct):.0f}% left" if left else f"{pct:.0f}% used"
+                amount = tr('{}% left', round(max(0, 100 - pct))) if left else tr('{}% used', round(pct))
                 line = f"{SERVICES[key]['name']} {self._label(key, w, wlabel)}: "
                 if news == 'renewed':
-                    line += f"available again, {amount}"
+                    line += tr('available again, {}', amount)
                 else:
                     line += amount
                     if d.get('reset_l'):
-                        line += f", resets in {fmt_countdown(d['reset_l'] - now_l)}"
+                        line += ', ' + tr('resets in {}', fmt_countdown(d['reset_l'] - now_l))
                 lines.append(line)
         if told != before:
             save_cfg(self.S)
@@ -1988,16 +2023,17 @@ class App:
             if answer or self.S.get('told_version') != info['version']:
                 self.S['told_version'] = info['version']
                 save_cfg(self.S)
-                self._notify(f"ClaWus {info['version']} is available. Open ClaWus and press Update.")
+                self._notify(tr('ClaWus {} is available. Open ClaWus and press Update.', info['version']))
         elif answer:
-            self._notify(answer)
+            self._notify(tr(answer))
 
     def _show_update(self):
         """The Update button in the header of both styles, only while there is a newer release."""
         self._update_btns = [b for b in getattr(self, '_update_btns', []) if b.winfo_exists()]
         for b in self._update_btns:
             if self._update:
-                b.config(text='Updating…' if self._updating else f"Update {self._update['version']}")
+                text = tr('Updating…') if self._updating else tr('Update {}', self._update['version'])
+                b.config(text=text, width=max(13, len(text)))
                 b.master.pack(side='right', padx=(0, self._px(10)))
 
     def _do_update(self):
@@ -2021,7 +2057,7 @@ class App:
         def failed():
             self._updating = False
             self._show_update()
-            self._notify('The update did not work. ClaWus stays as it is.')
+            self._notify(tr('The update did not work. ClaWus stays as it is.'))
         threading.Thread(target=work, daemon=True).start()
 
     def _sync_cards(self):
@@ -2031,7 +2067,7 @@ class App:
             live = cfg['mode'] == 'auto' and cfg.get('enabled', True)
             credit = (self._meta.get(key) or {}).get('credit') if live else None
             card['credit'].config(text=credit or '')
-            state = 'checking…' if key in self._waiting else cfg['mode']
+            state = tr('checking…' if key in self._waiting else cfg['mode'])
             txt = f"{cfg['plan']} · {state}" if cfg['plan'] else state
             card['chip'].config(text=f'[{txt}]' if self._pixel else txt)
 
@@ -2069,8 +2105,8 @@ class App:
 
     def _label(self, key, w, wlabel):
         if self.S['services'][key]['mode'] == 'manual':
-            return wlabel
-        return self._raw(key, w).get('label') or ROW_LABELS.get(key, {}).get(w, wlabel)
+            return tr(wlabel)
+        return tr(self._raw(key, w).get('label') or ROW_LABELS.get(key, {}).get(w, wlabel))
 
     def _windows(self, key):
         """The windows this service has. One that the provider does not report, or that the plan is
@@ -2100,8 +2136,8 @@ class App:
             cfg = self.S['services'][key]
             if not cfg.get('enabled'):
                 for w, r in card['rows'].items():
-                    r['pct'].config(text='off', fg=C['muted'])
-                    r['info'].config(text='disabled')
+                    r['pct'].config(text=tr('off'), fg=C['muted'])
+                    r['info'].config(text=tr('disabled'))
                     self._draw_bar(r['bar'], 0, C['border'])
                 card['dot'].config(bg=C['border'])
                 continue
@@ -2122,12 +2158,12 @@ class App:
                 d = u.get(w) or {'na': True, 'note': 'reading…'}
                 if d.get('na'):
                     r['pct'].config(text='—', fg=C['muted'])
-                    r['info'].config(text=d.get('note') or 'n/a')
+                    r['info'].config(text=language.note(d.get('note') or 'n/a'))
                     self._draw_bar(r['bar'], 0, C['border'])
                     continue
                 if d.get('stale'):
                     r['pct'].config(text='—', fg=C['muted'])
-                    r['info'].config(text='stale, run the CLI to refresh')
+                    r['info'].config(text=tr('stale, run the CLI to refresh'))
                     self._draw_bar(r['bar'], 0, C['border'])
                     continue
                 pct = min(d.get('pct', 0), 999)
@@ -2154,14 +2190,14 @@ class App:
                     soon = out and out - now_l < datetime.timedelta(hours=20)
                     r['bar'].note = pace.explain(
                         passed, pct, (fmt_clock if soon else fmt_dt_short)(out, u24) if out else '', left)
-                note = d.get('note')
+                note = language.note(d.get('note'))
                 if reset_l is None:
-                    info = base or ('no reset entered' if cfg['mode'] == 'manual' else '—')
+                    info = base or (tr('no reset entered') if cfg['mode'] == 'manual' else '—')
                 else:
                     rem = fmt_countdown(reset_l - now_l)
-                    at = (fmt_clock(reset_l, u24) if w == 'h5'
+                    at = (fmt_clock(reset_l, u24) if period == 'h5'       # Cursor's first row is a month
                           else fmt_dt_short(reset_l, u24))
-                    info = f"{base} · {at} · {rem}" if base else f"resets {at} · {rem}"
+                    info = f"{base} · {at} · {rem}" if base else f"{tr('resets {}', at)} · {rem}"
                 if note:
                     info = f"{note} · {info}" if info and info != '—' else note
                 r['info'].config(text=info)

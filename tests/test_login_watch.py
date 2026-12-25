@@ -69,7 +69,7 @@ class LoginWatch(unittest.TestCase):
             p.touch(0o755)
         with patch.object(collectors, 'program_dirs', return_value=[]), \
                 patch.dict(os.environ, {'LOCALAPPDATA': str(self.home / 'local'), 'CODEX_HOME': str(self.home / '.codex')}), \
-                patch.object(collectors, '_dbg'), patch('subprocess.run', side_effect=OSError) as run:
+                patch.object(collectors, '_dbg'), patch('subprocess.Popen', side_effect=OSError) as run:
             self.assertEqual(collectors.installed(), {'codex': 'program', 'antigravity': 'login'})
             self.assertIsNone(collectors._agy_cli_usage())
         self.assertEqual(Path(run.call_args.args[0][0]), agy)
