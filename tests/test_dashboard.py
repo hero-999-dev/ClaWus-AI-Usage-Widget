@@ -218,6 +218,83 @@ class WidgetLayout(unittest.TestCase):
         self.assertEqual(a.S['lang'], 'pt')
         self.assertIn('resta', a._cards['claude']['chip'].cget('text') + widget.tr('{}% left', 5))
 
+    def test_a_new_card_shows_before_the_unseen_work(self):
+        a = self.app
+        a._relayout()
+        a._tidy()
+        old, a._visible = a._outer, True
+        self.addCleanup(setattr, a, '_visible', False)
+        a._relayout()
+        self.assertEqual(len(a._views), 0)                   # the other style waits
+        self.assertTrue(old.winfo_exists())
+        a._tidy()
+        self.assertTrue(old.winfo_exists())                  # still open: nothing happens
+        a._visible = False
+        a._tidy()
+        self.assertFalse(old.winfo_exists())
+        self.assertEqual(set(a._views), {'Pixel', 'Classic'})
+        self.assertEqual(len(a._pop.winfo_children()) - sum(isinstance(w, widget.tk.Toplevel) for w in a._pop.winfo_children()), 2)
+
+    def test_the_language_changes_after_the_settings_of_a_card_were_open(self):
+        a = self.app
+        self.addCleanup(widget.language.use, 'en')
+        errors = []
+        self.addCleanup(setattr, a._root, 'report_callback_exception', a._root.report_callback_exception)
+        a._root.report_callback_exception = lambda *e: errors.append(e[1])
+        with patch.object(widget, 'save_cfg', return_value=True) as save:
+            a._open_config('claude')
+            a._cfg_dlg.destroy()
+            a._langv.set('tr')
+            a._on_language()
+        save.assert_called()
+        self.assertEqual((widget.language.current, errors), ('tr', []))
+
+    def test_a_language_change_keeps_the_widgets_and_leaves_no_old_text(self):
+        a = self.app
+        self.addCleanup(widget.language.use, 'en')
+
+        def texts():
+            out, stack = [], [a._outer]
+            while stack:
+                w = stack.pop()
+                if not w.winfo_manager():
+                    continue                         # a row that is not shown gets its text when it is
+                stack.extend(w.winfo_children())
+                for opt in ('values', 'width') if isinstance(w, widget.ttk.Combobox) else ('text', 'width'):
+                    try:
+                        out.append((str(w), opt, str(w.cget(opt))))
+                    except widget.tk.TclError:
+                        pass
+                if isinstance(w, widget.ttk.Combobox):
+                    out.append((str(w), 'shown', w.get()))
+            return out
+
+        def look():
+            seen = []
+            for style in ('Classic', 'Pixel'):
+                a.S['style'] = style
+                a._rebuild()
+                seen.append([row[1:] for row in texts()])
+            return seen
+
+        with patch.object(widget, 'save_cfg', return_value=True):
+            for orchestra in (True, False):
+                for off in ((), ('codex', 'cursor', 'mistral')):
+                    for key in widget.SERVICES:
+                        a.S['services'][key]['enabled'] = key not in off
+                    a._orchestra = orchestra
+                    widget.language.use('en')
+                    a._relayout()
+                    for code in ('tr', 'de', 'en'):
+                        before = a._outer
+                        a._langv.set(code)
+                        a._on_language()
+                        self.assertIs(a._outer, before)
+                        changed, need = look(), dict(a._need)
+                        a._relayout()                    # the same popup, built in that language
+                        self.assertEqual(changed, look(), (code, orchestra, off))
+                        self.assertEqual(need, a._need, (code, orchestra, off))
+
     def test_a_language_chosen_on_screen_is_used_in_both_styles(self):
         a = self.app
         was = widget.language.current

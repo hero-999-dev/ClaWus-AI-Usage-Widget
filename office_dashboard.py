@@ -114,9 +114,11 @@ class Panel:
         title.pack(fill='x')
         tk.Label(title, text='PIXEL AI ORCHESTRA' if owner._pixel else 'Pixel AI Orchestra', bg=c['card'],
                  fg=c['accent'], font=(f, 10, 'bold')).pack(side='left')
-        tk.Button(title, text=tr('All windows') + '  ›', font=(f, 9, 'bold'), command=self.details,
-                  activebackground=c['accent'], activeforeground=c['on_accent'], padx=10,
-                  bg=c['accent'], fg=c['on_accent'], bd=0, cursor='hand2').pack(side='right')
+        more = tk.Button(title, font=(f, 9, 'bold'), command=self.details,
+                         activebackground=c['accent'], activeforeground=c['on_accent'], padx=10,
+                         bg=c['accent'], fg=c['on_accent'], bd=0, cursor='hand2')
+        more.pack(side='right')
+        owner._worded(lambda: more.config(text=tr('All windows') + '  ›'))
         # a panel with a row of its own is wide and low: its text stands in three blocks side by side
         first = second = third = box
         if span > 1:
@@ -133,9 +135,9 @@ class Panel:
         self.when = tk.Label(second, text='', font=(f, 9 - small), bg=c['card'], fg=c['muted'],
                              justify='left', wraplength=298)
         self.when.pack(anchor='w', pady=(3, 0))
-        self.hosts = tk.Label(third, text=tr('GLM uses Mistral · Grok uses Cursor'),
-                              font=(f, 9 - small), bg=c['card'], fg=c['text'], justify='left', wraplength=298)
+        self.hosts = tk.Label(third, font=(f, 9 - small), bg=c['card'], fg=c['text'], justify='left', wraplength=298)
         self.hosts.pack(anchor='w', pady=(6, 0))
+        owner._worded(lambda: self.hosts.config(text=tr('GLM uses Mistral · Grok uses Cursor')))
         self.cursor = tk.Label(third, text='', font=(f, 8), bg=c['card'], fg=c['muted'],
                                justify='left', wraplength=298)
         self.cursor.pack(anchor='w', pady=(1, 0))

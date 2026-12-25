@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.10.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.10.1 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -113,18 +113,40 @@ OLD_THEMES = {'Mistral': 'Dark', 'Mistral Black': 'Dark', 'Navy': 'Dark', 'Slate
 STYLES = ['Pixel', 'Classic']
 
 # ── Color filters (colour-blindness) ──────────────────────────────────────────
-# A filter swaps the three usage colours (bars, percentages, dots) for a set that eye type can
-# tell apart; the theme's background stays. Each has a set for dark and one for light cards,
-# picked with a colour-blindness simulation (tests/test_widget.py repeats it on every theme).
+# "Weak ..." swaps the three usage colours (bars, percentages, dots) for ones that eye type can tell
+# apart, chosen for each theme: as light and as strong as the theme's own, at least 4.5 : 1 on its
+# card, and still blue or green / yellow / red. tests/test_widget.py checks them with a
+# colour-blindness simulation. Grayscale and High contrast change the whole popup.
 FILTERS = {
  'Off': None,
- 'Weak green': dict(dark=('#47C2FF', '#FFF033', '#F08A50'), light=('#0A5CFF', '#8F6B00', '#5C1400')),
- 'Weak red':   dict(dark=('#8FD0FF', '#FFF033', '#FF9A66'), light=('#0A5CFF', '#7A6A00', '#4A0A0A')),
- 'Weak blue':  dict(dark=('#2ED3B7', '#FFF5C2', '#FF8A8A'), light=('#257E68', '#4A1038', '#E00000')),
- # no hue at all: usage reads as quiet → loud, the accent turns grey too
+ 'Weak green': {
+  'Dark': ('#42A3FD', '#EEC027', '#F15F63'),
+  'Light': ('#146DB7', '#886E1F', '#900000'),
+  'Mocha': ('#8CC3FC', '#FBE5A9', '#FA8978'),
+  'Macchiato': ('#5BABFA', '#EEC027', '#E86A59'),
+  'Frappe': ('#8CC3FC', '#FEEEC1', '#F6A78F'),
+  'Latte': ('#1F74BF', '#886E1F', '#900000'),
+ },
+ 'Weak red': {
+  'Dark': ('#42A3FD', '#E6B816', '#F1624F'),
+  'Light': ('#146DB7', '#886E1F', '#BA0329'),
+  'Mocha': ('#8CC3FC', '#FBE5A9', '#F09080'),
+  'Macchiato': ('#5BABFA', '#E6B816', '#F17260'),
+  'Frappe': ('#8CC3FC', '#FBE5A9', '#F6A78F'),
+  'Latte': ('#1F74BF', '#886E1F', '#BA0329'),
+ },
+ 'Weak blue': {
+  'Dark': ('#00C75C', '#E6B816', '#F15F67'),
+  'Light': ('#0E803B', '#936823', '#DD1A3E'),
+  'Mocha': ('#7AE7BA', '#FBE5A9', '#F08E8E'),
+  'Macchiato': ('#16D59C', '#E6B816', '#FA676E'),
+  'Frappe': ('#7CD2AE', '#F6E5B9', '#F8A4A3'),
+  'Latte': ('#1C8742', '#886E1F', '#D40237'),
+ },
+ # no hue anywhere: usage reads as quiet → loud
  'Grayscale': dict(gray=True),
- # strong text and frames; blue / yellow / red stay apart for every eye type
- 'High contrast': dict(dark=('#40C4FF', '#FFF033', '#FF8A5C'), light=('#0050E0', '#8F6B00', '#6A0000'), strong=True),
+ # black or white behind strong text and frames; blue / yellow / red stay apart for every eye type
+ 'High contrast': dict(dark=('#40C4FF', '#FFF033', '#FF8A5C'), light=('#0050E0', '#8F6B00', '#900000'), strong=True),
 }
 OLD_FILTERS = {'None': 'Off', 'Deuteranopia (green-weak)': 'Weak green', 'Weak green (deutan)': 'Weak green',
                'Protanopia (red-weak)': 'Weak red', 'Weak red (protan)': 'Weak red',
@@ -159,6 +181,13 @@ def _lum(h):
     return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
 
 
+def _gray(h):
+    """The grey that is as bright as the colour."""
+    v = _lum(h)
+    v = round(255 * (v * 12.92 if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055))
+    return '#%02X%02X%02X' % (v, v, v)
+
+
 def contrast(a, b):
     """WCAG contrast ratio of two '#rrggbb' colours (1 … 21)."""
     hi, lo = sorted((_lum(a), _lum(b)), reverse=True)
@@ -191,10 +220,14 @@ def text_on(bg):
 
 def theme_colors(theme, cf):
     """The final colour set for a theme + filter: every text colour checked on the card."""
-    C = dict(THEMES.get(OLD_THEMES.get(theme, theme), THEMES['Dark']))
+    theme = OLD_THEMES.get(theme, theme)
+    theme = theme if theme in THEMES else 'Dark'
+    C = dict(THEMES[theme])
     f = FILTERS.get(OLD_FILTERS.get(cf, cf)) or {}
     dark = is_dark(C['card'])
     if f.get('gray'):
+        for k in ('bg', 'card', 'border', 'text', 'muted'):
+            C[k] = _gray(C[k])
         if dark:
             low = int(readable('#808080', C['card'])[1:3], 16)      # the quietest grey that still reads
             mid = (low + 255) // 2
@@ -203,8 +236,9 @@ def theme_colors(theme, cf):
             C.update(best='#767676', good='#404040', avoid='#000000')
         C['accent'] = C['accent2'] = C['text']
     else:
-        C.update(zip(('best', 'good', 'avoid'), f.get('dark' if dark else 'light', ())))
+        C.update(zip(('best', 'good', 'avoid'), f.get(theme) or f.get('dark' if dark else 'light', ())))
     if f.get('strong'):
+        C['bg'] = C['card'] = '#000000' if dark else '#FFFFFF'
         C['text'] = '#FFFFFF' if dark else '#000000'
         C['muted'] = C['text']
         C['border'] = '#8A8A8A' if dark else '#555555'
@@ -810,15 +844,24 @@ class App:
         into the text to show; `var` keeps the value itself."""
         shown = var
         if words:
-            text = {v: words(v) for v in values}
-            value = {t: v for v, t in text.items()}
-            shown = tk.StringVar(master=parent, value=text.get(var.get(), var.get()))
+            text, value, least = {}, {}, width
+            shown = tk.StringVar(master=parent)
             shown.trace_add('write', lambda *_: value[shown.get()] != var.get() and var.set(value[shown.get()]))
             var.trace_add('write', lambda *_: text[var.get()] != shown.get() and shown.set(text[var.get()]))
-            values, width = list(value), max(width, *map(len, value))
         cb = ttk.Combobox(parent, textvariable=shown, values=values, state='readonly',
                           width=width, font=(self._F, 9))
         cb.shown = shown                     # Tk forgets a variable once Python lets go of it
+        if words:
+            def name():
+                text.update({v: words(v) for v in values})
+                value.clear()
+                value.update({t: v for v, t in text.items()})
+                cb.configure(values=list(value), width=max(least, *map(len, value)))
+                shown.set(text.get(var.get(), var.get()))
+            if parent.winfo_toplevel() is self._pop:
+                self._worded(name)
+            else:                            # a dialog's list is gone before the language can change
+                name()
 
         def dress():
             C = self._C
@@ -830,6 +873,11 @@ class App:
         cb.configure(postcommand=dress)
         self._combos = [*(b for b in self._combos if b.winfo_exists()), cb]
         return cb
+
+    def _worded(self, change):
+        """Do `change`, which writes a translated text, and do it again when the language changes."""
+        change()
+        self._words.append(change)
 
     def _check(self, parent, text, var, command=None, pics=None):
         """A tick box drawn in the theme's colours."""
@@ -971,7 +1019,7 @@ class App:
 
     def _build_content(self):
         """Build the popup's content for the current style, on top of the other style's."""
-        self._cards = {}
+        self._cards, self._words = {}, []
         self._cols = columns_for(len(self._shown()), self._orchestra)
         C = self._C
         outer = tk.Frame(self._pop, bg=C['border'], padx=1, pady=1)
@@ -1017,13 +1065,28 @@ class App:
             self._build_content()
         finally:
             self._behind = False
+        self._gone = [*self._gone, *old]
+        if self._visible:                    # the rest takes a second: _tidy does it once the popup is closed
+            self._root.after(250, lambda: [outer.place_forget() for outer in old if outer.winfo_exists()])
+        else:
+            self._prebuild()
+            self._root.after(50, self._tidy)
+
+    _gone = ()               # the popup's former contents, covered by the new one
+
+    def _tidy(self):
+        """Unseen work after a change of cards: drop the old widgets, build the other style."""
+        if self._visible:
+            return
+        gone, self._gone = self._gone, ()
+        for outer in gone:
+            outer.destroy()
         self._prebuild()
-        self._root.after(50, lambda: [outer.destroy() for outer in old])
 
     _behind = False          # True while the style that is not on screen gets built
 
     # ── the two styles, kept side by side ─────────────────────────────────────
-    _VIEW = ('_outer', '_cards', '_office', '_refresh_btn', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides')
+    _VIEW = ('_outer', '_cards', '_office', '_refresh_btn', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides', '_words')
 
     def _keep_view(self):
         """Remember the widgets (and the colours they wear) of the style on screen."""
@@ -1096,7 +1159,7 @@ class App:
         h.pack(fill='x'); h.pack_propagate(False)
         try:
             if self._logo_photo is None:       # scaled once, reused by every rebuild
-                self._logo_photo = ImageTk.PhotoImage(load_logo(self._px(28)))
+                self._logo_photo = ImageTk.PhotoImage(self._logo())
             logo = tk.Label(h, image=self._logo_photo, bg=C['card'], bd=0)
             logo.pack(side='left', padx=(5,0))
         except Exception:
@@ -1173,8 +1236,9 @@ class App:
             self._office = office_dashboard.Panel(self, grid, row, col, cols-col)
             return
         if not keys:
-            tk.Label(grid, text=tr('No services yet. Choose one under Add.'), font=(self._F, 10),
-                     fg=C['muted'], bg=C['bg'], pady=24).grid(row=0, column=0, columnspan=cols)
+            empty = tk.Label(grid, font=(self._F, 10), fg=C['muted'], bg=C['bg'], pady=24)
+            empty.grid(row=0, column=0, columnspan=cols)
+            self._worded(lambda: empty.config(text=tr('No services yet. Choose one under Add.')))
         # never on screen: the tray still counts the windows that do not fit on the cards
         self._office = office_dashboard.Panel(self, tk.Frame(p), 0, 0, 1)
 
@@ -1256,7 +1320,8 @@ class App:
         def combo(name, var, values, width, changed, label=True, words=None):
             f = item()
             if label:
-                lab = tk.Label(f, text=tr(name), font=(self._F,9), fg=C['text'], bg=C['card'])
+                lab = tk.Label(f, font=(self._F,9), fg=C['text'], bg=C['card'])
+                self._worded(lambda: lab.config(text=tr(name)))
                 lab.pack(side='left', padx=(0,5))
                 self._hover_help(lab, SETTING_HELP[name])
             cb = self._combo(f, var, values, width, words)
@@ -1274,8 +1339,9 @@ class App:
 
         f = item()
         self._lv = tk.BooleanVar(value=self.S['show'] == 'left')
-        used = tk.Label(f, text=tr('Used'), font=(self._F,9), bg=C['card'], cursor='hand2')
-        left = tk.Label(f, text=tr('Left'), font=(self._F,9), bg=C['card'], cursor='hand2')
+        used = tk.Label(f, font=(self._F,9), bg=C['card'], cursor='hand2')
+        left = tk.Label(f, font=(self._F,9), bg=C['card'], cursor='hand2')
+        self._worded(lambda: (used.config(text=tr('Used')), left.config(text=tr('Left'))))
         pill = self._check(f, '', self._lv, self._on_show, self._pills)
         for part in (used, pill, left):
             part.pack(side='left')
@@ -1288,10 +1354,13 @@ class App:
         self._suv = tk.BooleanVar(value=self.S['startup'])
         tick = self._check(item(), tr('Start with Windows' if wide else 'Startup'), self._suv, self._on_startup)
         tick.pack()
+        self._worded(lambda: tick.config(text=tr('Start with Windows' if wide else 'Startup')))
         self._hover_help(tick, SETTING_HELP['Startup'])
-        add = self._framed(item(), tr('Add') + ' ▾', lambda: self._add_menu(add), 6)
+        add = self._framed(item(), '', lambda: self._add_menu(add), 6)
+        self._worded(lambda: self._button_text(add, tr('Add') + ' ▾', 6))
         self._hover_help(add, 'Show another service, or enter one by hand')
-        self._refresh_btn = self._framed(item(), tr('Refresh'), self._check_again)
+        self._refresh_btn = again = self._framed(item(), '', self._check_again)
+        self._worded(lambda: self._button_text(again, tr('Refresh')))
 
     def _hidden(self):
         return [k for k in SERVICES if k not in self._shown()]
@@ -1386,6 +1455,10 @@ class App:
                            cursor='hand2', command=command)
         button.pack()
         return button
+
+    @staticmethod
+    def _button_text(button, text, width=8):
+        button.config(text=text, width=max(width, len(text)))
 
     def _show_side(self):
         """The side of the Used / Left switch that counts is bright, the other one quiet."""
@@ -1698,11 +1771,34 @@ class App:
             return
         self.S['lang'] = self._langv.get()
         language.use(self.S['lang'])
+        self._reword()
         save_cfg(self.S)
-        self._relayout()
-        self._recompute()
         if self._icon:
             self._icon.update_menu()
+
+    def _reword(self):
+        """Language change: same widgets, new texts, in both styles. Building them again took seconds."""
+        if self._office:
+            self._office.close()
+        self._close_add()
+        kept = {k: getattr(self, k) for k in (*self._VIEW, '_C', '_pixel')}
+        views = [{**parts, '_C': worn, '_pixel': name == 'Pixel'}
+                 for name, (parts, worn) in self.__dict__.get('_views', {}).items()
+                 if parts['_outer'] is not self._outer]
+        try:
+            for view in (kept, *views):
+                self.__dict__.update(view)
+                for change in self._words:
+                    change()
+                self._langv.set(language.current)
+                self._sync_cards()
+                self._refresh()
+                self._pop.update_idletasks()         # the style on screen is drawn first
+        finally:
+            self.__dict__.update(kept)
+        self._show_update()
+        self._need = {**self._need, **{v['_pixel']: v['_outer'].winfo_reqheight() for v in views}}
+        self._fit_height()
 
     def _rebuild(self):
         """Style change: the shapes differ. Each style is built once and then only raised."""
@@ -1718,10 +1814,18 @@ class App:
             self._office = None
             self._build_content()
 
+    def _logo(self):
+        logo = load_logo(self._px(28))
+        if (FILTERS.get(self.S['cf']) or {}).get('gray'):
+            logo = Image.merge('LA', (logo.convert('L'), logo.getchannel('A'))).convert('RGBA')
+        return logo
+
     def _recolor(self):
         """Theme / filter change: same widgets, new colours."""
         old = self._C
         self._mk_colors()
+        if self._logo_photo:
+            self._logo_photo.paste(self._logo())
         self._swap_colors(self._outer, old)
         dialog = self._office and self._office.dialog
         if dialog and dialog.winfo_exists():
@@ -1799,7 +1903,7 @@ class App:
         old = [self._logo_photo, *self._ticks, *self._pills]
         self._ticks = self._pills = None
         self._paint_controls()
-        self._logo_photo = ImageTk.PhotoImage(load_logo(self._px(28)), master=self._root)
+        self._logo_photo = ImageTk.PhotoImage(self._logo(), master=self._root)
         images = {str(a): b for a, b in zip(old, [self._logo_photo, *self._ticks, *self._pills]) if a}
         outers = {self._pixel: self._outer}
         for name, (parts, _worn) in self.__dict__.get('_views', {}).items():
@@ -1853,6 +1957,8 @@ class App:
         self._pop.geometry(f"{self._W}x{self._H}+0+-20000")
         self._pop.deiconify()
         own_window(self._pop, self._root)
+        if self._gone:
+            self._root.after(200, self._tidy)
 
     # ── loops ─────────────────────────────────────────────────────────────────
     def _start_loops(self):

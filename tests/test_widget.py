@@ -159,6 +159,19 @@ class Colors(unittest.TestCase):
                         gap = sum((p - q) ** 2 for p, q in zip(x, y)) ** .5
                         self.assertGreaterEqual(gap, 11, f'{theme} + {cf} seen by {eye}: {pair} {gap:.1f}')
 
+    def test_grayscale_and_high_contrast_change_the_whole_popup(self):
+        for theme in widget.THEMES:
+            for k, colour in widget.theme_colors(theme, 'Grayscale').items():
+                rgb = widget._rgb(colour)
+                self.assertLessEqual(max(rgb) - min(rgb), 9, f'{theme}: {k} {colour}')    # roles are kept a few units apart
+            C = widget.theme_colors(theme, 'High contrast')
+            for k in ('bg', 'card'):
+                self.assertGreater(widget.contrast(C[k], C['text']), 20, theme)
+
+    def test_every_weak_filter_knows_every_theme(self):
+        for cf in ('Weak green', 'Weak red', 'Weak blue'):
+            self.assertEqual(set(widget.FILTERS[cf]), set(widget.THEMES))
+
     def test_old_names_still_load(self):
         self.assertEqual(widget.theme_colors('Navy', 'None'), widget.theme_colors('Dark', 'Off'))
         self.assertEqual(widget.theme_colors('Purple', 'Grayscale Inverted'),

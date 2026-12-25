@@ -2,6 +2,9 @@ Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop sho
 
 - The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity) and shows a card for each. **Add** brings in the others, by hand if need be.
 - Cursor: newer versions of Cursor lock their sign-in, so ClaWus cannot read the usage. The card says so, and you can enter the numbers by hand.
+- Fixed in 2.10.1: adding a service no longer freezes the window for a few seconds.
+- Fixed in 2.10.1: the colour filters fit every theme. Grayscale turns the whole window grey, High contrast puts it on black or white, and the colours for weak green, red or blue follow the theme.
+- Fixed in 2.10.1: a new language appears almost at once. Before, the window was built again and took one to two seconds.
 - New in 2.10.0: the tray icon flows from green over yellow to red instead of changing in steps, and its colour can follow one service instead of all of them. Right-click the icon, **Icon colour follows**.
 - Fixed in 2.10.0: choosing a language at the top of the window works. In 2.9.0 the choice had no effect.
 - New in 2.9.0: ClaWus speaks English, Turkish, German, Spanish, French, Italian, Polish and Portuguese. It starts in the language of Windows; change it at the top of the window.

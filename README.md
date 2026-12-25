@@ -1,4 +1,4 @@
-# ClaWus 2.10.0
+# ClaWus 2.10.1
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window.
 
