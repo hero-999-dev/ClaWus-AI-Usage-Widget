@@ -35,7 +35,7 @@ def drop_snapshot():
         pass
 
 
-VERSION = '2.11.0'
+VERSION = '2.12.0'
 
 
 def _dbg(msg):

@@ -1,5 +1,5 @@
 ; ClaWus setup. Build:
-;   makensis /INPUTCHARSET UTF8 /DVERSION=2.11.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
+;   makensis /INPUTCHARSET UTF8 /DVERSION=2.12.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
 ; For the current user only, so no administrator rights. An update keeps settings.json.
 Unicode true
 !include MUI2.nsh

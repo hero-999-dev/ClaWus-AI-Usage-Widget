@@ -2,6 +2,8 @@ Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop sho
 
 - The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity) and shows a card for each. **Add** brings in the others, by hand if need be.
 - Cursor: newer versions of Cursor lock their sign-in, so ClaWus cannot read the usage. The card says so, and you can enter the numbers by hand.
+- New in 2.12.0: the token chart shows each service in its company's colour, with its own total.
+- Fixed in 2.12.0: now and then the window did not open after a click on the icon, until ClaWus was started again.
 - New in 2.11.0: **Tokens** at the top of the window shows how many tokens Claude Code, Codex and Mistral Vibe used per day, over 7 or 30 days. The counts come from the logs on your computer and stay there. The first count can take a few minutes if you have many logs.
 - New in 2.11.0: Pixel AI Orchestra also gets the names of the models each service offers.
 - Fixed in 2.11.0: no text is cut in the Pixel style in languages other than English, and a side window takes the first click.

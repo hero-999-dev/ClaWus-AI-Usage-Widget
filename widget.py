@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.11.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.12.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -261,6 +261,13 @@ def theme_colors(theme, cf):
     for st in ('best', 'good', 'avoid'):
         C[f'{st}_dot'] = C[f'{st}_hi'] = C[st]
     return C
+
+
+def chart_colors(C, cf):
+    """{service: (input, output)} for the token chart, for the colours of theme_colors(theme, cf)."""
+    f = FILTERS.get(OLD_FILTERS.get(cf, cf)) or {}
+    base = token_chart.service_colors(C, is_dark(C['card']), f.get('gray'), f.get('strong'))
+    return {k: token_chart.series_colors(c, C, contrast, _rgb) for k, c in base.items()}
 
 
 # what a widget can be coloured with; App._recolor swaps these in place
@@ -783,7 +790,7 @@ class App:
         """ClaWus was started again: show the popup of this one."""
         wait = ctypes.WinDLL('kernel32').WaitForSingleObject
         while wait(ctypes.c_void_p(handle), 0xFFFFFFFF) == 0:
-            self._root.after(0, lambda: self._visible or self._show())
+            self._root.after(0, lambda: self._visible and not self._astray() or self._show())
 
     def _mk_window_icon(self):
         """The ClaWus logo on every window and dialog, instead of Tk's feather."""
@@ -1933,7 +1940,7 @@ class App:
 
     # ── show / hide ───────────────────────────────────────────────────────────
     def _toggle(self):
-        if self._visible: self._hide()
+        if self._visible and not self._astray(): self._hide()
         else: self._show()
 
     def _show(self):
@@ -1941,7 +1948,8 @@ class App:
         self._aim()
         self._fit_height()
         _left, _top, right, bottom = self._work_area()
-        self._pop.geometry(f"{self._W}x{self._H}+{right-self._W}+{bottom-self._H}")
+        spot = f"{self._W}x{self._H}+{right-self._W}+{bottom-self._H}"
+        self._pop.geometry(spot)
         if not self._pop.winfo_ismapped():      # not parked yet: draw it unseen first
             self._pop.attributes('-alpha', 0)
             self._pop.deiconify()
@@ -1949,9 +1957,24 @@ class App:
             self._pop.update()
             if not self._visible:               # closed again by a second click meanwhile
                 return
+        # Tk moves the window later, and forgets the new place when Windows reports the old one first
+        for _ in range(5):
+            self._pop.update_idletasks()
+            if not self._astray():
+                break
+            collectors._dbg('popup: moved again')
+            self._pop.geometry(spot)
         self._pop.attributes('-alpha', 1)
         self._pop.lift()
+        self._pop.update_idletasks()
+        if self._astray():
+            collectors._dbg('popup: moved again, late')
+            self._pop.geometry(spot)
         self._rescan(force=True)
+
+    def _astray(self):
+        """The popup is still where _park keeps it."""
+        return self._pop.winfo_y() < -10000
 
     _tokens = _token_store = None        # the token window, and the counts it keeps showing
 
@@ -1965,8 +1988,7 @@ class App:
             self._office.close()
         self._close_add()
         self._token_store = self._token_store or token_usage.Store()
-        self._tokens = token_chart.Window(self, self._token_store,
-                                          token_chart.series_colors(self._C, contrast, _rgb))
+        self._tokens = token_chart.Window(self, self._token_store, chart_colors(self._C, self.S['cf']))
 
     def _close_tokens(self):
         if self._tokens:

@@ -1,4 +1,4 @@
-# ClaWus 2.11.0
+# ClaWus 2.12.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window.
 
@@ -40,7 +40,7 @@ A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settin
 - **White line:** it shows how much of the time has passed. If the bar is past the line, you are using the limit faster than the time passes. Rest the mouse on a bar to read this in words.
 - **Icon colour:** the tray icon flows from green over yellow (70%) to red (90%) as a limit fills up. It follows the fullest limit of all services. To follow one service, right-click the icon, open **Icon colour follows** and choose it. Grey means there is no current reading.
 - **Used or Left:** the switch at the bottom changes between the used and the remaining percentage.
-- **Tokens:** click **Tokens** for a chart of the last 7 or 30 days. Point at a day to read its numbers. The first count can take a few minutes if you have many logs. Cursor and Antigravity keep no counts on your computer.
+- **Tokens:** click **Tokens** for a chart of the last 7 or 30 days. Each service has its company's colour. Point at a day to read its numbers. The first count can take a few minutes if you have many logs. Cursor and Antigravity keep no counts on your computer.
 - **Look:** choose one of six themes, a colour filter, and the Classic or Pixel style.
 - **Add a service:** click **Add**. **Other…** adds any service with numbers you enter yourself.
 - **Change a card:** click **...** on it to turn it off, choose the plan or enter the numbers by hand.

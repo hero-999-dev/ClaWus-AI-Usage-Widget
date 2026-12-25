@@ -195,8 +195,20 @@ class WidgetLayout(unittest.TestCase):
                 self.assertEqual(win._index(), 0)
                 win.span.set('30')
                 self.assertEqual((len(win.rows), win._index()), (30, 29))
+                fills = lambda: {win.canvas.itemcget(i, 'fill') for i in win.canvas.find_all()}
+                self.assertTrue(win.legend.winfo_manager())
+                self.assertLessEqual({win.colors['claude'][0], win.colors['codex'][0]}, fills())
+                win._pick(0)
+                self.assertIn('Codex 14', win.split.cget('text'))
                 win.service.set('codex')
                 self.assertEqual(win.rows[0], (7, 7, 7))
+                self.assertFalse(win.legend.winfo_manager())
+                self.assertEqual([s.cget('bg') for s in win.swatches], list(win.colors['codex']))
+                self.assertLessEqual(set(win.colors['codex']), fills())
+                win.service.set('all')                                            # and back again
+                self.assertTrue(win.legend.winfo_manager())
+                self.assertFalse(any(s.winfo_manager() for s in win.swatches))
+                win.service.set('codex')
                 win.service.set('mistral')
                 texts = [win.canvas.itemcget(i, 'text') for i in win.canvas.find_all()]
                 self.assertEqual(texts, [widget.tr('No token counts found.')])
@@ -598,6 +610,31 @@ class WidgetLayout(unittest.TestCase):
                 a._root.update()
         self.assertTrue(a._pop.winfo_exists())
         self.assertFalse(a._visible)
+
+    def test_popup_comes_on_screen_when_windows_reports_the_old_place(self):
+        a = self.app
+        a._park()
+        a._root.update()
+        self.assertTrue(a._astray())
+        real, lost = a._pop.geometry, []
+
+        def forgetful(*spot):                    # the first move onto the screen gets lost
+            if spot and '-20000' not in spot[0] and not lost:
+                lost.append(spot[0])
+                return None
+            return real(*spot)
+        with patch.object(a._pop, 'geometry', forgetful), patch.object(a, '_rescan'):
+            a._show()
+            a._root.update()
+        self.assertTrue(lost)
+        self.assertFalse(a._astray())
+        real(f'{a._W}x{a._H}+0+-20000')          # lost later on: the next click brings it back
+        a._root.update()
+        with patch.object(a, '_rescan'):
+            a._toggle()
+        a._root.update()
+        self.assertTrue(a._visible)
+        self.assertFalse(a._astray())
 
     def test_parked_popup_is_not_listed_as_an_open_window(self):
         a = self.app

@@ -9,6 +9,11 @@ from language import tr
 
 NAMES = {'claude': 'Claude', 'codex': 'Codex', 'mistral': 'Mistral Vibe'}
 SPANS = ('7', '30')
+# Each service in its company's colour: Claude's orange, OpenAI's green, Mistral's yellow (its orange is
+# too close to Claude's). Every set stays apart for every eye type (tests/test_tokens.py), so the
+# "Weak ..." filters need no colours of their own.
+SERVICE_COLORS = {'dark': ('#D97757', '#2BD4A8', '#FFD800'), 'light': ('#B8532F', '#10A37F', '#C79200'),
+                  'light strong': ('#9A3D1A', '#0A6B53', '#A67C00')}
 
 
 def number(n):
@@ -29,13 +34,20 @@ def axis_step(top):
     return step
 
 
-def series_colors(C, contrast, rgb):
-    """(input, output). Output is the accent moved towards the text, or towards the card where accent
-    and text are too much alike, so the two stay apart in every theme and colour filter."""
+def service_colors(C, dark, gray, strong):
+    """{service: colour} on this card. Grayscale has no hues: there the services are three greys."""
+    row = (C['best'], C['good'], C['avoid']) if gray else \
+        SERVICE_COLORS['dark' if dark else 'light strong' if strong else 'light']
+    return dict(zip(NAMES, row))
+
+
+def series_colors(base, C, contrast, rgb):
+    """(input, output) of one service. Output is its colour moved towards the text, or towards the card
+    where colour and text are too much alike, so the two stay apart in every theme and colour filter."""
     def mix(other, share):
-        return '#%02x%02x%02x' % tuple(round(a + (b - a) * share) for a, b in zip(rgb(C['accent']), rgb(C[other])))
+        return '#%02x%02x%02x' % tuple(round(a + (b - a) * share) for a, b in zip(rgb(base), rgb(C[other])))
     light = mix('text', .8)
-    return C['accent'], light if contrast(light, C['accent']) >= 1.7 else mix('card', .5)
+    return base, light if contrast(light, base) >= 1.7 else mix('card', .5)
 
 
 def totals(days, dates, service):
@@ -47,8 +59,17 @@ def totals(days, dates, service):
     return out
 
 
+def parts(days, dates, service):
+    """What each bar is made of, from the bottom up: input and output of one service, or with 'all'
+    the tokens of each service. The cache is in neither."""
+    if service != 'all':
+        return [(row[0], row[2]) for row in totals(days, dates, service)]
+    return list(zip(*([row[0] + row[2] for row in totals(days, dates, k)] for k in NAMES)))
+
+
 class Window:
     def __init__(self, owner, store, colors):
+        """`colors`: {service: (input, output)}; with all services shown the first one stands for the service."""
         self.owner, self.store = owner, store
         C, f, px = owner._C, owner._F, owner._px
         self.C, self.colors = C, colors
@@ -81,21 +102,34 @@ class Window:
 
         sums = tk.Frame(dlg, bg=C['card'])
         sums.pack(fill='x', padx=16)
-        self.sums = {}
-        for column, (key, name, color) in enumerate((('input', 'Input', colors[0]), ('output', 'Output', colors[1]),
-                                                     ('cache', 'From cache', None))):
+        self.sums, self.swatches = {}, []
+        for column, (key, name) in enumerate((('input', 'Input'), ('output', 'Output'), ('cache', 'From cache'))):
             sums.columnconfigure(column, weight=1, uniform='sum')
             cell = tk.Frame(sums, bg=C['card'])
             cell.grid(row=0, column=column, sticky='w')
             head = tk.Frame(cell, bg=C['card'])
             head.pack(anchor='w')
-            if color:
-                tk.Frame(head, bg=color, width=10, height=10).pack(side='left', padx=(0, 6))
+            if key != 'cache':
+                self.swatches.append(tk.Frame(head, bg=C['card'], width=10, height=10))
+                self.swatches[-1].pack(side='left', padx=(3, 3))
             label(head, tr(name), 'muted').pack(side='left')
-            if not color:
+            if key == 'cache':
                 label(head, '(' + tr('not in the chart') + ')', 'muted').pack(side='left')
             self.sums[key] = label(cell, '0', size=14, bold=True)
             self.sums[key].pack(anchor='w')
+
+        # the key of the chart with all services: colour, name and tokens of each
+        self.legend = tk.Frame(dlg, bg=C['card'])
+        self.legend.pack(fill='x', padx=16, pady=(8, 0))
+        self.shares = {}
+        for column, (key, name) in enumerate(NAMES.items()):
+            self.legend.columnconfigure(column, weight=1, uniform='share')
+            cell = tk.Frame(self.legend, bg=C['card'])
+            cell.grid(row=0, column=column, sticky='w')
+            tk.Frame(cell, bg=colors[key][0], width=10, height=10).pack(side='left', padx=(3, 3))
+            label(cell, name, 'muted').pack(side='left')
+            self.shares[key] = label(cell, '0', bold=True)
+            self.shares[key].pack(side='left')
 
         cv = self.canvas = tk.Canvas(dlg, bg=C['card'], highlightthickness=0, bd=0)
         cv.pack(fill='both', expand=True, padx=16, pady=(10, 4))
@@ -103,6 +137,8 @@ class Window:
         cv.bind('<Motion>', self._point)
         self.note = label(dlg, bold=True)
         self.note.pack(fill='x', padx=16)
+        self.split = label(dlg)
+        self.split.pack(fill='x', padx=16, pady=(2, 0))
         self.peak = label(dlg, color='muted')
         self.peak.pack(fill='x', padx=16, pady=(2, 0))
         self.foot = label(dlg, tr('Counted from the logs on this computer. Cursor and Antigravity keep no counts there.'),
@@ -112,12 +148,17 @@ class Window:
         screens.scale_tree(dlg, owner._scale)
         self.fonts = [tkfont.Font(root=dlg, family=f, size=screens.font_size(n, owner._scale)) for n in (9, 11)]
         cv.config(width=px(620), height=px(220))
+        # what only one of the two views shows, with its place: _views takes it away and puts it back
+        self._places = [(w, {**w.pack_info(), 'before': after}) for w, after in (
+            (self.legend, cv), (self.split, self.peak), *((s, s.master.winfo_children()[1]) for s in self.swatches))]
         self.store.start()
+        dlg.update_idletasks()                           # measured with both, so either view has room
+        size = dlg.winfo_reqwidth(), dlg.winfo_reqheight()
         self._fill()
         dlg.update_idletasks()
         left, top_edge, right, bottom = owner._work_area()
-        width, height = min(right-left-48, dlg.winfo_reqwidth()), min(bottom-top_edge-52, dlg.winfo_reqheight())
-        for text in (self.note, self.peak, self.foot):
+        width, height = min(right-left-48, size[0]), min(bottom-top_edge-52, size[1])
+        for text in (self.note, self.split, self.peak, self.foot):
             text.config(wraplength=width - px(32))
         x = max(left+6, min(right-width-24, owner._pop.winfo_rootx()+18))
         y = max(top_edge+6, min(bottom-height-60, owner._pop.winfo_rooty()+26))
@@ -164,7 +205,21 @@ class Window:
         self._seen = self._state()
         today = date.today()
         self.dates = [today - timedelta(days=n) for n in range(int(self.span.get()) - 1, -1, -1)]
-        self.rows = totals(self.store.days, self.dates, self.service.get())
+        service = self.service.get()
+        self.rows = totals(self.store.days, self.dates, service)
+        self.parts = parts(self.store.days, self.dates, service)
+        self.inks = [pair[0] for pair in self.colors.values()] if service == 'all' else self.colors[service]
+        for i, (widget, place) in enumerate(self._places):
+            if (i < 2) == (service == 'all'):
+                widget.pack(**place)
+            else:
+                widget.pack_forget()
+        if service == 'all':
+            for key, column in zip(NAMES, zip(*self.parts)):
+                self.shares[key].config(text=number(sum(column)))
+        else:
+            for swatch, ink in zip(self.swatches, self.inks):
+                swatch.config(bg=ink)
         for n, key in enumerate(('input', 'cache', 'output')):
             self.sums[key].config(text=number(sum(row[n] for row in self.rows)))
         self.draw()
@@ -177,7 +232,7 @@ class Window:
         if w < 50:                                       # not laid out yet
             w, h = int(cv['width']), int(cv['height'])
         small, big = self.fonts
-        heights = [row[0] + row[2] for row in self.rows]
+        heights = [sum(row) for row in self.parts]
         top = max(heights)
         self._tell(top, heights)
         if not top:
@@ -198,15 +253,16 @@ class Window:
             cv.create_text(x0 - px(6), y, text=number(t), anchor='e', font=small, fill=C['muted'])
         bar = max(2, min(px(44), round(slot * .7)))
         every = 1 if len(heights) <= 10 else 5
-        for i, (day, row) in enumerate(zip(self.dates, self.rows)):
+        for i, (day, row) in enumerate(zip(self.dates, self.parts)):
             x = round(x0 + slot * i + (slot - bar) / 2)
             low = y0
-            for value, color, gap in ((row[0], self.colors[0], 0), (row[2], self.colors[1], px(1))):
+            for value, color in zip(row, self.inks):
+                gap = px(1) if low < y0 else 0           # a thin line of the card between two parts
                 size = round((y0 - y1) * value / top)
-                if value and size < 1:
-                    size = 1                             # a day with little use is not an empty day
+                if value:
+                    size = max(size, gap + 1)            # little use is still seen
                 if size > gap:
-                    cv.create_rectangle(x, low - size, x + bar, low - (gap if row[0] else 0), fill=color, width=0)
+                    cv.create_rectangle(x, low - size, x + bar, low - gap, fill=color, width=0)
                     low -= size
             if self.owner._pixel:                        # Pixel style: the bar is a stack of blocks
                 back = C['bg'] if i == chosen else C['card']
@@ -223,6 +279,8 @@ class Window:
         i = self._index()
         n_in, cache, n_out = map(number, self.rows[i])
         self.note.config(text=tr('{}: input {}, output {}, from cache {}', language.day(self.dates[i]), n_in, n_out, cache))
+        self.split.config(text=' · '.join(f'{name} {number(n)}' for name, n in zip(NAMES.values(), self.parts[i]) if n)
+                          if self.service.get() == 'all' else '')
         if done is not None:
             text = tr('Reading the logs: {}%', int(done * 100))
         elif self.store.failed:

@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import sandbox  # noqa: F401
+import test_widget
 import collectors
 import language
 import model_list
@@ -222,13 +223,29 @@ class Chart(unittest.TestCase):
             self.assertLessEqual(top // step, 5)
             self.assertTrue(top < 3 or top // step >= 2, top)
 
-    def test_the_two_colours_stay_apart_in_every_theme_and_filter(self):
+    def test_the_colours_stay_apart_in_every_theme_and_filter(self):
+        eye = test_widget.Colors()
         for theme in widget.THEMES:
             for cf in widget.FILTERS:
                 C = widget.theme_colors(theme, cf)
-                a, b = token_chart.series_colors(C, widget.contrast, widget._rgb)
-                for x, y in ((a, b), (b, C['card']), (a, C['card'])):
-                    self.assertGreaterEqual(widget.contrast(x, y), 1.7, (theme, cf))
+                colors = widget.chart_colors(C, cf)
+                self.assertEqual(list(colors), list(token_chart.NAMES))
+                for a, b in colors.values():                                   # input and output of one service
+                    for x, y in ((a, b), (b, C['card'])):
+                        self.assertGreaterEqual(widget.contrast(x, y), 1.7, (theme, cf))
+                    self.assertGreaterEqual(widget.contrast(a, C['card']), 2.6, (theme, cf))
+                inks = [pair[0] for pair in colors.values()]
+                for kind in (None,) if cf == 'Grayscale' else (None, 'deutan', 'protan', 'tritan'):
+                    seen = [eye._seen(c, kind) for c in inks]
+                    for x, y in ((0, 1), (1, 2), (0, 2)):
+                        gap = sum((p - q) ** 2 for p, q in zip(seen[x], seen[y])) ** .5
+                        self.assertGreaterEqual(gap, 8, (theme, cf, kind, inks[x], inks[y]))
+
+    def test_parts_of_a_bar(self):
+        days = {'2026-01-02': {'codex': (10, 20, 30), 'claude': (1, 2, 3)}}
+        dates = [date(2026, 1, 1), date(2026, 1, 2)]
+        self.assertEqual(token_chart.parts(days, dates, 'all'), [(0, 0, 0), (4, 40, 0)])
+        self.assertEqual(token_chart.parts(days, dates, 'codex'), [(0, 0), (10, 30)])
 
     def test_totals(self):
         days = {'2026-01-02': {'claude': (1, 2, 3), 'codex': (10, 20, 30)}}
