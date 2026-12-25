@@ -1,6 +1,6 @@
 """Offline bridge and tray tests using fake counters, temporary files and an unmapped Tk root."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import os
 import copy
@@ -169,6 +169,68 @@ class WidgetLayout(unittest.TestCase):
             cv = a._office.canvas = widget.tk.Canvas(a._pop)
             a._office._fill_table()
             self.assertEqual(sum(cv.type(i) == 'text' for i in cv.find_all()), 6*8)
+
+    def test_the_token_window(self):
+        a = self.app
+        self.addCleanup(widget.language.use, 'en')
+        days = {(date.today() - timedelta(days=n)).isoformat(): {'claude': (n * 1_000_000, 5, 1000), 'codex': (7, 7, 7)}
+                for n in range(1, 40)}
+        store = widget.token_usage.Store(self.path)
+        store.start = lambda: None
+        store.days = days
+        a._token_store, a._reveal, a._show = store, lambda _w: None, lambda: None
+        for code in ('en', 'de', 'pl'):
+            widget.language.use(code)
+            for style in widget.STYLES:
+                a.S['style'] = style
+                a._rebuild()
+                a._open_tokens()
+                win = a._tokens
+                win.dialog.update_idletasks()
+                self.assertGreaterEqual(win.dialog.winfo_width() or 1, 1)
+                self.assertEqual(win._index(), len(win.dates) - 1)
+                win._pick(0)
+                self.assertIn(widget.language.day(win.dates[0]), win.note.cget('text'))
+                win._pick(-5)
+                self.assertEqual(win._index(), 0)
+                win.span.set('30')
+                self.assertEqual((len(win.rows), win._index()), (30, 29))
+                win.service.set('codex')
+                self.assertEqual(win.rows[0], (7, 7, 7))
+                win.service.set('mistral')
+                texts = [win.canvas.itemcget(i, 'text') for i in win.canvas.find_all()]
+                self.assertEqual(texts, [widget.tr('No token counts found.')])
+                self.assertEqual((a._open_tokens(), a._tokens), (None, win))      # a second click opens no second one
+                win.close()
+                a._open_tokens()                                                  # the choice is remembered
+                self.assertEqual((a._tokens.service.get(), a._tokens.span.get()), ('mistral', '30'))
+                a._recolor()
+                self.assertIsNone(a._tokens)
+                a._token_view = ('all', '7')
+        self.assertFalse([w for w in a._pop.winfo_children() if 'toplevel' in str(w) and w.winfo_viewable()])
+
+    def test_a_side_window_takes_the_focus(self):
+        win = widget.tk.Toplevel(self.root)
+        self.addCleanup(win.destroy)
+        win.withdraw()
+        with patch.object(win, 'focus_force') as focus:
+            widget.reveal(win)
+        focus.assert_called_once_with()
+        win.grab_release()
+
+    def test_the_token_window_shows_how_far_the_count_is(self):
+        a = self.app
+        store = a._token_store = widget.token_usage.Store(self.path)
+        store.start = lambda: setattr(store, 'progress', .4)
+        a._reveal = a._show = lambda *_: None
+        a._open_tokens()
+        self.assertIn('40%', a._tokens.peak.cget('text'))
+        store.progress, store.failed = None, True
+        a._tokens._watch()
+        self.assertEqual(a._tokens.peak.cget('text'), 'Could not read the logs.')
+        self.assertIsNone(a._tokens._job)
+        a._hide()
+        self.assertIsNone(a._tokens)
 
     def test_a_kept_style_comes_back_with_current_colours_and_settings(self):
         a = self.app
@@ -590,6 +652,30 @@ class WidgetLayout(unittest.TestCase):
                 a._pop.update_idletasks()
                 self.assertEqual(a._settings_row.grid_size()[1], 1)
                 self.assertLessEqual(a._settings_row.winfo_reqwidth(), a._W - 38)
+
+    def test_no_text_is_cut_beside_the_orchestra_panel_in_any_language(self):
+        a = self.app
+        self.addCleanup(widget.language.use, widget.language.current)
+        a.S['services']['cursor']['enabled'] = False       # four cards: the panel has a row of its own
+        notes = ('Only limits and model names are shared.', 'Cursor limits are in Cursor Usage.',
+                 'Cursor signed out. Office checks the CLI.')
+        for style in widget.STYLES:
+            a.S['style'] = style
+            for code in widget.language.NAMES:
+                widget.language.use(code)
+                a._rebuild()
+                panel = a._office
+                tr = widget.language.tr
+                panel.total.config(text=tr('{} sources · {} current · {} stale', 4, 10, 0))
+                when = panel._date(widget.datetime.datetime(2026, 12, 25, 22, 0))
+                panel.when.config(text=tr('Latest reading  {}\nNext reset  {}', when, f'Claude · {when}'))
+                for note in notes:
+                    panel.cursor.config(text=tr(note))
+                    a._pop.update_idletasks()
+                    self.assertLessEqual(a._outer.winfo_reqwidth(), a._W, (style, code, note))
+        for var, names in ((a._tv, widget.THEME_NAMES),):
+            box = next(c for c in a._combos if str(c.cget('textvariable')) == str(var))
+            self.assertGreater(int(box.cget('width')), max(map(len, names)))
 
     def test_every_row_of_the_popup_is_full(self):
         for n in range(0, 13):

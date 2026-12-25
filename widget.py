@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.10.1 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.11.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -21,6 +21,10 @@ import traceback
 import webbrowser
 from pathlib import Path
 
+if __name__ == '__main__' and sys.argv[1:2] == ['--count-tokens']:     # the counting process, no window
+    import token_usage
+    raise SystemExit(token_usage.work(*sys.argv[2:4]))
+
 try:
     import tkinter as tk
     from tkinter import ttk
@@ -38,10 +42,13 @@ except ImportError as _e:
 
 import collectors
 import language
+import model_list
 import office_bridge
 import office_dashboard
 import pace
 import screens
+import token_chart
+import token_usage
 import updater
 import copy
 from language import tr
@@ -341,7 +348,7 @@ def reveal(win):
     if win.winfo_exists():
         win.attributes('-alpha', 1)
         win.grab_set()
-        win.focus_set()
+        win.focus_force()       # focus_set alone can leave the window inactive: its first click is lost
 
 # ── Settings ──────────────────────────────────────────────────────────────────
 DEFAULTS = dict(style='Pixel', theme='Dark', cf='Off', startup=False, show='used', alerts=True, icon='all')
@@ -900,6 +907,7 @@ class App:
         menu = pystray.Menu(
             pystray.MenuItem(lambda _i: tr('Open / Close'), self._tray_click, default=True),
             pystray.MenuItem(lambda _i: tr('Refresh now'), self._tray_refresh),
+            pystray.MenuItem(lambda _i: tr('Token usage'), lambda *_: self._root.after(0, self._open_tokens)),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(lambda _i: tr('Limit alerts'), lambda *_: self._root.after(0, self._on_alerts),
                              checked=lambda _i: bool(self.S.get('alerts', True))),
@@ -1053,6 +1061,7 @@ class App:
     def _relayout(self):
         """A service was switched on or off: build both styles again for the new number of cards.
         The old ones stay on screen until the new one covers them."""
+        self._close_tokens()
         if self._office:
             self._office.close()
         old = {self._outer, *(v[0]['_outer'] for v in self.__dict__.get('_views', {}).values())}
@@ -1179,6 +1188,11 @@ class App:
         lang.pack(side='right', padx=(0,8))
         lang.bind('<<ComboboxSelected>>', self._on_language)
         self._hover_help(lang, SETTING_HELP['Language'])
+
+        tokens = self._framed(h, '', self._open_tokens)
+        tokens.master.pack_configure(padx=(0,8))
+        self._worded(lambda: self._button_text(tokens, tr('Tokens'), 6))
+        self._hover_help(tokens, 'Tokens used per day, as a chart.')
 
         update = self._framed(h, '', self._do_update, width=13)
         update.master.pack_forget()
@@ -1332,7 +1346,7 @@ class App:
         self._sv = tk.StringVar(value=self.S.get('style', 'Pixel'))
         combo('Style', self._sv, STYLES, 7, self._on_style, wide)
         self._tv = tk.StringVar(value=self.S['theme'])
-        combo('Theme', self._tv, THEME_NAMES, 11 if wide else 9, self._on_theme, wide)
+        combo('Theme', self._tv, THEME_NAMES, 11 if wide else 10, self._on_theme, wide)
         self._fv = tk.StringVar(value=self.S['cf'])
         combo('Filter', self._fv, list(FILTERS), 13, self._on_filter, wide,
               words=lambda v: f"{tr('Filter')}: {tr(v)}" if v == 'Off' and not wide else tr(v))
@@ -1778,6 +1792,7 @@ class App:
 
     def _reword(self):
         """Language change: same widgets, new texts, in both styles. Building them again took seconds."""
+        self._close_tokens()
         if self._office:
             self._office.close()
         self._close_add()
@@ -1802,6 +1817,7 @@ class App:
 
     def _rebuild(self):
         """Style change: the shapes differ. Each style is built once and then only raised."""
+        self._close_tokens()
         if self._office:
             self._office.close()
         self._keep_view()
@@ -1822,6 +1838,7 @@ class App:
 
     def _recolor(self):
         """Theme / filter change: same widgets, new colours."""
+        self._close_tokens()
         old = self._C
         self._mk_colors()
         if self._logo_photo:
@@ -1936,8 +1953,29 @@ class App:
         self._pop.lift()
         self._rescan(force=True)
 
+    _tokens = _token_store = None        # the token window, and the counts it keeps showing
+
+    def _open_tokens(self):
+        if self._tokens and self._tokens.open():
+            self._tokens.dialog.lift()
+            return
+        if not self._visible:
+            self._show()
+        if self._office:
+            self._office.close()
+        self._close_add()
+        self._token_store = self._token_store or token_usage.Store()
+        self._tokens = token_chart.Window(self, self._token_store,
+                                          token_chart.series_colors(self._C, contrast, _rgb))
+
+    def _close_tokens(self):
+        if self._tokens:
+            self._tokens.close()
+            self._tokens = None
+
     def _hide(self):
         self._visible = False
+        self._close_tokens()
         self._close_add()
         self._close_tip()
         for box in self._combos:                # an open list would stay on the screen as well
@@ -2068,14 +2106,18 @@ class App:
 
         def work():
             raw = None
+            active = dict(enabled, google=enabled.get('antigravity', True))
             try:
                 raw = collectors.collect_all(enabled, on_result=publish, on_raw=show)
-                active = dict(enabled, google=enabled.get('antigravity', True))
                 publish(office_bridge.make_snapshot(raw, collectors.measured_at(), active))
             except Exception as exc:
                 collectors._dbg('scan: ' + type(exc).__name__)
             finally:
                 self._root.after(0, lambda: finish(raw))
+            try:                                     # last: some tools take seconds to list their models
+                model_list.share(active)
+            except Exception as exc:
+                collectors._dbg('models: ' + type(exc).__name__)
 
         threading.Thread(target=work, daemon=True).start()
 

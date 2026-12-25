@@ -1,5 +1,5 @@
 ; ClaWus setup. Build:
-;   makensis /INPUTCHARSET UTF8 /DVERSION=2.10.1 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
+;   makensis /INPUTCHARSET UTF8 /DVERSION=2.11.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
 ; For the current user only, so no administrator rights. An update keeps settings.json.
 Unicode true
 !include MUI2.nsh
@@ -145,6 +145,8 @@ Section Uninstall
   Delete "$INSTDIR\settings.json"
   Delete "$INSTDIR\clawus-debug.log"
   Delete "$INSTDIR\clawus-claude-snapshot.json"
+  Delete "$INSTDIR\clawus-tokens.db"
+  Delete "$INSTDIR\clawus-tokens.db-journal"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\ClaWus.lnk"

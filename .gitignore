@@ -2,6 +2,8 @@
 settings.json
 clawus-claude-snapshot.json
 clawus-debug.log
+clawus-tokens.db
+clawus-tokens.db-journal
 # working notes, kept local
 handover.md
 prompt.md

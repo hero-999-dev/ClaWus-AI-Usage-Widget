@@ -138,9 +138,13 @@ class Panel:
         self.hosts = tk.Label(third, font=(f, 9 - small), bg=c['card'], fg=c['text'], justify='left', wraplength=298)
         self.hosts.pack(anchor='w', pady=(6, 0))
         owner._worded(lambda: self.hosts.config(text=tr('GLM uses Mistral · Grok uses Cursor')))
-        self.cursor = tk.Label(third, text='', font=(f, 8), bg=c['card'], fg=c['muted'],
-                               justify='left', wraplength=298)
-        self.cursor.pack(anchor='w', pady=(1, 0))
+        # the longest text; in a wide panel the title row has the room for it in every language
+        self.cursor = tk.Label(title if span > 1 else third, text='', font=(f, 8), bg=c['card'], fg=c['muted'],
+                               justify='left', wraplength=0 if span > 1 else 298)
+        if span > 1:
+            self.cursor.pack(side='left', padx=(12, 0))
+        else:
+            self.cursor.pack(anchor='w', pady=(1, 0))
 
     def refresh(self):
         tz, fmt = self.owner.S['tz_off'], self.owner.S['use24']
@@ -153,7 +157,7 @@ class Panel:
         self.when.config(text=tr('Latest reading  {}\nNext reset  {}', from_time, reset))
         cursor = next(row for row in data['rows'] if row['provider'] == 'cursor')
         note = 'Cursor signed out. Office checks the CLI.' if (
-            cursor['state'] == 'Dashboard signed out') else 'Only quota readings are shared.'
+            cursor['state'] == 'Dashboard signed out') else 'Only limits and model names are shared.'
         if cursor['state'] == 'CLI-managed login':
             note = 'Cursor limits are in Cursor Usage.'
         self.cursor.config(text=tr(note))

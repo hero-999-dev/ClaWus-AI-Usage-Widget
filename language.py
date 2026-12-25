@@ -565,6 +565,59 @@ TEXT = {
          "Apri / Chiudi",
          "Otwórz / Zamknij",
          "Abrir / Fechar"),
+    "Tokens":
+        ("Token", "Token", "Tokens", "Tokens", "Token", "Tokeny", "Tokens"),
+    "Token usage":
+        ("Token kullanımı", "Token-Verbrauch", "Uso de tokens", "Tokens utilisés", "Uso dei token",
+         "Zużycie tokenów", "Uso de tokens"),
+    "Tokens used per day, as a chart.":
+        ("Günlük token kullanımının grafiği.", "Verbrauchte Token pro Tag als Diagramm.",
+         "Gráfico de los tokens usados cada día.", "Graphique des tokens utilisés par jour.",
+         "Grafico dei token usati ogni giorno.", "Wykres tokenów zużytych każdego dnia.",
+         "Gráfico dos tokens usados por dia."),
+    "Last {} days":
+        ("Son {} gün", "Letzte {} Tage", "Últimos {} días", "{} derniers jours", "Ultimi {} giorni",
+         "Ostatnie {} dni", "Últimos {} dias"),
+    "Input":
+        ("Girdi", "Eingabe", "Entrada", "Entrée", "Input", "Wejście", "Entrada"),
+    "Output":
+        ("Çıktı", "Ausgabe", "Salida", "Sortie", "Output", "Wyjście", "Saída"),
+    "From cache":
+        ("Önbellekten", "Aus dem Cache", "De la caché", "Depuis le cache", "Dalla cache", "Z pamięci podręcznej",
+         "Do cache"),
+    "not in the chart":
+        ("grafikte yok", "nicht im Diagramm", "no está en el gráfico", "hors du graphique", "non nel grafico",
+         "poza wykresem", "fora do gráfico"),
+    "{}: input {}, output {}, from cache {}":
+        ("{}: girdi {}, çıktı {}, önbellekten {}", "{}: Eingabe {}, Ausgabe {}, aus dem Cache {}",
+         "{}: entrada {}, salida {}, de la caché {}", "{} : entrée {}, sortie {}, depuis le cache {}",
+         "{}: input {}, output {}, dalla cache {}", "{}: wejście {}, wyjście {}, z pamięci podręcznej {}",
+         "{}: entrada {}, saída {}, do cache {}"),
+    "Highest day: {}, {} without cache":
+        ("En yoğun gün: {}, önbellek hariç {}", "Stärkster Tag: {}, {} ohne Cache",
+         "Día con más uso: {}, {} sin la caché", "Jour le plus chargé : {}, {} hors cache",
+         "Giorno più intenso: {}, {} senza cache", "Najwyższe zużycie: {}, {} bez pamięci podręcznej",
+         "Dia de maior uso: {}, {} sem o cache"),
+    "Reading the logs: {}%":
+        ("Kayıtlar okunuyor: %{}", "Protokolle werden gelesen: {} %", "Leyendo los registros: {} %",
+         "Lecture des journaux : {} %", "Lettura dei registri: {}%", "Odczytywanie dzienników: {}%",
+         "Lendo os registros: {}%"),
+    "Could not read the logs.":
+        ("Kayıtlar okunamadı.", "Die Protokolle konnten nicht gelesen werden.", "No se pudieron leer los registros.",
+         "Impossible de lire les journaux.", "Impossibile leggere i registri.", "Nie udało się odczytać dzienników.",
+         "Não foi possível ler os registros."),
+    "No token counts found.":
+        ("Token kaydı bulunamadı.", "Keine Token-Zahlen gefunden.", "No se encontraron datos de tokens.",
+         "Aucun nombre de tokens trouvé.", "Nessun dato sui token trovato.", "Nie znaleziono danych o tokenach.",
+         "Nenhum dado de tokens encontrado."),
+    "Counted from the logs on this computer. Cursor and Antigravity keep no counts there.":
+        ("Bu bilgisayardaki kayıtlardan sayılır. Cursor ve Antigravity bu sayıları kaydetmez.",
+         "Aus den Protokollen auf diesem Computer gezählt. Cursor und Antigravity speichern dort keine Zahlen.",
+         "Contado a partir de los registros de este equipo. Cursor y Antigravity no guardan ahí estos datos.",
+         "Compté à partir des journaux de cet ordinateur. Cursor et Antigravity n’y gardent pas ces nombres.",
+         "Contati dai registri di questo computer. Cursor e Antigravity non vi salvano questi dati.",
+         "Policzone z dzienników na tym komputerze. Cursor i Antigravity nie zapisują tam tych danych.",
+         "Contado a partir dos registros deste computador. Cursor e Antigravity não guardam esses números."),
     "Refresh now":
         ("Şimdi yenile",
          "Jetzt neu laden",
@@ -971,14 +1024,14 @@ TEXT = {
          "Cursor disconnesso. Office controlla la CLI.",
          "Cursor wylogowany. Office sprawdza CLI.",
          "Cursor desconectado. O Office consulta a CLI."),
-    "Only quota readings are shared.":
-        ("Yalnızca limit sayıları paylaşılır.",
-         "Geteilt werden nur die Limit-Werte.",
-         "Solo se comparten los límites.",
-         "Seules les limites sont partagées.",
-         "Si condividono solo i limiti.",
-         "Udostępniane są tylko limity.",
-         "Só os limites são compartilhados."),
+    "Only limits and model names are shared.":
+        ("Yalnızca limitler ve model adları paylaşılır.",
+         "Geteilt werden nur Limits und Modellnamen.",
+         "Solo se comparten límites y nombres de modelos.",
+         "Seuls les limites et noms de modèles sont partagés.",
+         "Si condividono solo limiti e nomi dei modelli.",
+         "Udostępniane są tylko limity i nazwy modeli.",
+         "Só limites e nomes de modelos são compartilhados."),
     "Cursor limits are in Cursor Usage.":
         ("Cursor limitleri Cursor'ın Usage sayfasında.",
          "Cursor-Limits stehen in Cursor unter Usage.",

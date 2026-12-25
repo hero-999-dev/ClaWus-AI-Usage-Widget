@@ -1,0 +1,237 @@
+"""Token counts, their chart and the model lists, with made-up logs in temporary folders."""
+import json
+import os
+import sqlite3
+import tempfile
+import time
+import tkinter as tk
+import unittest
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import sandbox  # noqa: F401
+import collectors
+import language
+import model_list
+import office_bridge as bridge
+import token_chart
+import token_usage
+import widget
+
+NOW = datetime.now(timezone.utc)
+TODAY = date.today().isoformat()
+
+
+def stamp(at=NOW):
+    return at.isoformat().replace('+00:00', 'Z')
+
+
+def claude(key, given, out, cache=0, at=NOW):
+    return json.dumps({'type': 'assistant', 'timestamp': stamp(at), 'message': {'id': key, 'model': 'claude-x-1', 'usage': {
+        'input_tokens': given, 'cache_creation_input_tokens': 10, 'cache_read_input_tokens': cache, 'output_tokens': out}}}) + '\n'
+
+
+def event(total, given, cached, out):
+    return json.dumps({'type': 'event_msg', 'timestamp': stamp(), 'payload': {'type': 'token_count', 'info': {
+        'last_token_usage': {'input_tokens': given, 'cached_input_tokens': cached, 'output_tokens': out},
+        'total_token_usage': {'total_tokens': total}}}}) + '\n'
+
+
+def record(key, given, cached, out):
+    return json.dumps({'type': 'token_usage_record', 'timestamp': stamp(), 'payload': {'response_id': key, 'usage': {
+        'input_tokens': given, 'cached_input_tokens': cached, 'output_tokens': out}}}) + '\n'
+
+
+class Home(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        for what in (patch.object(collectors, 'HOME', self.home),
+                     patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': '', 'CODEX_HOME': ''})):
+            what.start()
+            self.addCleanup(what.stop)
+
+    def put(self, name, text, mode='w'):
+        path = self.home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, mode, encoding='utf-8', newline='') as f:
+            f.write(text)
+        return path
+
+
+class Counts(Home):
+    LOG = '.claude/projects/p/a.jsonl'
+
+    def setUp(self):
+        super().setUp()
+        self.store = token_usage.Counter(self.home / 't.db')
+
+    def today(self, service='claude'):
+        self.store.read()
+        return self.store.days.get(TODAY, {}).get(service)
+
+    def test_an_answer_counts_once_with_its_final_numbers(self):
+        self.put(self.LOG, claude('m1', 5, 1, 100) + claude('m1', 5, 40, 100) + claude('m2', 1, 2))
+        self.put('.claude/projects/p/resumed.jsonl', claude('m1', 5, 40, 100))
+        self.assertEqual(self.today(), (5 + 10 + 1 + 10, 100, 42))
+
+    def test_only_new_lines_are_added_and_an_unfinished_one_waits(self):
+        half = claude('m2', 7, 7)
+        self.put(self.LOG, claude('m1', 1, 1) + half[:60])
+        self.assertEqual(self.today(), (11, 0, 1))
+        path = self.put(self.LOG, half[60:], 'a')
+        os.utime(path, (time.time() + 2,) * 2)
+        self.assertEqual(self.today(), (28, 0, 8))
+
+    def test_lines_longer_than_a_chunk(self):
+        with patch.object(token_usage, '_CHUNK', 50):
+            self.put(self.LOG, 'x' * 900 + '\n' + claude('m1', 1, 1) + '{"usage": broken\n' + claude('m2', 2, 2))
+            self.assertEqual(self.today(), (23, 0, 3))
+
+    def test_a_shortened_log_is_read_again_without_counting_twice(self):
+        self.put(self.LOG, claude('m1', 1, 1) + claude('m2', 1, 1))
+        self.today()
+        path = self.put(self.LOG, claude('m3', 1, 1))
+        os.utime(path, (time.time() + 2,) * 2)
+        self.assertEqual(self.today(), (33, 0, 3))
+
+    def test_days_are_those_of_this_computer(self):
+        here = datetime.now().astimezone().replace(hour=0, minute=5, second=0, microsecond=0) - timedelta(days=2)
+        self.put(self.LOG, claude('m1', 1, 1, at=here.astimezone(timezone.utc))
+                 + claude('m2', 1, 1, at=(here - timedelta(minutes=10)).astimezone(timezone.utc)))
+        self.store.read()
+        self.assertEqual(sorted(self.store.days), [(here.date() - timedelta(days=n)).isoformat() for n in (1, 0)])
+
+    def test_codex_uses_the_records_and_else_the_events(self):
+        self.put('.codex/sessions/a.jsonl', event(100, 90, 40, 10) + event(100, 90, 40, 10) + event(130, 20, 0, 10))
+        self.assertEqual(self.today('codex'), (70, 40, 20))
+        self.put('.codex/sessions/b.jsonl', event(100, 90, 40, 10) + record('r1', 90, 40, 10) + event(190, 90, 40, 10))
+        self.assertEqual(self.today('codex'), (120, 80, 30))
+
+    def test_mistral_sessions(self):
+        name = '.vibe/logs/s/listing-summary.json'
+        def session(out):
+            return json.dumps({'entry': {'session': {'id': 's1', 'createdAt': time.time() * 1000, 'tokenUsage': {
+                'inputTokens': 50, 'cachedInputTokens': 20, 'outputTokens': out}}}})
+        self.put(name, session(5))
+        self.assertEqual(self.today('mistral'), (30, 20, 5))
+        os.utime(self.put(name, session(9)), (time.time() + 2,) * 2)
+        self.assertEqual(self.today('mistral'), (30, 20, 9))
+        self.put('.vibe/logs/t/listing-summary.json', '{"entry": 3}')
+        self.assertEqual(self.today('mistral'), (30, 20, 9))
+
+    def test_no_logs_and_a_damaged_file(self):
+        self.store.read()
+        self.assertEqual(self.store.days, {})
+        self.put(self.LOG, claude('m1', 1, 1))
+        self.store.path.write_bytes(b'not a database' * 100)
+        self.assertEqual(token_usage.work(self.store.path), 0)
+        self.assertEqual(self.today(), (11, 0, 1))
+
+    def test_the_counting_process(self):
+        self.put(self.LOG, claude('m1', 1, 1))
+        store = token_usage.Store(self.home / 'own.db')
+        with patch.dict(os.environ, {'USERPROFILE': str(self.home), 'HOME': str(self.home)}):
+            store.start()
+            store.start()                                    # one at a time
+            end = time.time() + 60
+            while store.progress is not None and time.time() < end:
+                time.sleep(.02)
+        self.assertFalse(store.failed)
+        self.assertEqual((store.days[TODAY]['claude'], store.version), ((11, 0, 1), 1))
+        again = token_usage.Store(store.path)                # after a restart the last result is there at once
+        again._look(store.path)
+        self.assertEqual(again.days, store.days)
+
+    def test_a_process_that_cannot_start(self):
+        store = token_usage.Store(self.home / 'own.db')
+        with patch.object(token_usage, 'command', return_value=[str(self.home / 'nothing.exe')]):
+            store.start()
+            while store.progress is not None:
+                time.sleep(.01)
+        self.assertTrue(store.failed)
+
+    def test_only_numbers_are_kept(self):
+        self.put(self.LOG, claude('secret-id', 1, 1))
+        self.store.read()
+        self.assertNotIn(b'secret', self.store.path.read_bytes())
+        self.assertNotIn(b'jsonl', self.store.path.read_bytes())
+
+
+class Models(Home):
+    def test_lists_kept_in_files(self):
+        self.put('.codex/models_cache.json', json.dumps({'models': [{'slug': 'gpt-a'}, {'slug': 'b', 'visibility': 'hide'}]}))
+        self.put('.vibe/model_catalog_cache.json', json.dumps({
+            'x': {'stored_at_timestamp': 1, 'payload': {'models': [{'id': 'old'}]}},
+            'y': {'stored_at_timestamp': 2, 'payload': {'models': [{'id': 'new'}]}}}))
+        self.put('.claude/projects/p/a.jsonl', claude('m', 1, 1).replace('"model": ', '"model":'))
+        self.assertEqual((model_list.codex(), model_list.mistral(), model_list.claude()), (['gpt-a'], ['new'], ['claude-x-1']))
+
+    def test_lists_a_program_prints(self):
+        with patch.object(model_list, '_ask', return_value='gemini-a\tGemini A\nNote: text\n'):
+            self.assertEqual(model_list.google(), ['gemini-a'])
+        text = 'logged in with cursor.com\n  - default\n  * grok-1 (current)\n'
+        with patch.object(model_list, '_ask', return_value=text):
+            self.assertEqual(model_list.cursor(), ['grok-1'])
+        with patch.object(model_list, '_ask', return_value='  - other\n'):
+            self.assertEqual(model_list.cursor(), [])
+
+    def test_reading_is_spaced_out_and_leaves_out_what_is_off(self):
+        calls = []
+        readers = {'google': lambda: calls.append('g') or ['a'], 'codex': lambda: 1 / 0 if False else ['c']}
+        with patch.object(model_list, 'READERS', readers), patch.object(model_list, '_known', {}), \
+                patch.object(model_list, '_asked', {}):
+            self.assertEqual(set(model_list.read({})), {'google', 'codex'})
+            self.assertEqual(set(model_list.read({'google': False})), {'codex'})
+            self.assertEqual(calls, ['g'])
+
+    def test_the_feed_carries_names_only_and_keeps_the_limits(self):
+        path = self.home / 'o.json'
+        now = int(time.time() * 1000)
+        limits = {'claude_remote': {'week': {'pct': 20, 'period': 'week', 'label': 'Fable'}}}
+        self.assertIsNone(bridge.publish_models({'claude': {}}, path))
+        bridge.publish(bridge.make_snapshot(limits), path)
+        before = bridge.read_json(path)['providers']
+        bridge.publish_models({k: {'at': now, 'from': 'list', 'ids': ['ok-1', 'ok-1', 'C:/x y', 3]}
+                               for k in ('claude', 'codex')}, path)
+        after = bridge.read_json(path)['providers']
+        self.assertEqual(after['claude']['models'], {'at': now, 'from': 'list', 'ids': ['ok-1']})
+        self.assertEqual(after['claude']['windows'], before['claude']['windows'])
+        bridge.publish(bridge.make_snapshot(limits), path)              # the next limits do not drop them
+        self.assertEqual(bridge.read_json(path)['providers']['claude']['models']['ids'], ['ok-1'])
+        for status, kept in (('disabled', False), ('signed_out', False), ('managed_login', True)):
+            clean = bridge.sanitize(dict(bridge.read_json(path), providers={
+                'cursor': {'status': status, 'windows': [], 'models': after['claude']['models']}}))
+            self.assertEqual('models' in clean['providers']['cursor'], kept, status)
+
+
+class Chart(unittest.TestCase):
+    def test_numbers(self):
+        self.addCleanup(language.use, 'en')
+        for n, text in ((0, '0'), (999, '999'), (1250, '1.2K'), (999_499, '999K'), (999_500, '1M'), (12_345_678, '12.3M'),
+                        (1_142_933_651, '1143M')):
+            self.assertEqual(token_chart.number(n), text)
+        language.use('tr')
+        self.assertEqual(token_chart.number(12_345_678), '12,3M')
+
+    def test_axis_has_two_to_five_lines(self):
+        for top in (1, 7, 99, 101, 26_000, 62_804_862, 3_999_999_999):
+            step = token_chart.axis_step(top)
+            self.assertLessEqual(top // step, 5)
+            self.assertTrue(top < 3 or top // step >= 2, top)
+
+    def test_the_two_colours_stay_apart_in_every_theme_and_filter(self):
+        for theme in widget.THEMES:
+            for cf in widget.FILTERS:
+                C = widget.theme_colors(theme, cf)
+                a, b = token_chart.series_colors(C, widget.contrast, widget._rgb)
+                for x, y in ((a, b), (b, C['card']), (a, C['card'])):
+                    self.assertGreaterEqual(widget.contrast(x, y), 1.7, (theme, cf))
+
+    def test_totals(self):
+        days = {'2026-01-02': {'claude': (1, 2, 3), 'codex': (10, 20, 30)}}
+        dates = [date(2026, 1, 1), date(2026, 1, 2)]
+        self.assertEqual(token_chart.totals(days, dates, 'all'), [(0, 0, 0), (11, 22, 33)])
+        self.assertEqual(token_chart.totals(days, dates, 'codex')[1], (10, 20, 30))

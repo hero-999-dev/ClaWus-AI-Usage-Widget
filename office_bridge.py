@@ -13,6 +13,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 
@@ -77,6 +78,17 @@ def row(period, scope, pct, reset, observed, source):
             'reset': stamp(reset), 'observed': observed, 'source': source}
 
 
+def model_names(value, now):
+    """{'at', 'from', 'ids'}: names of models only. 'list': all the tool offers; 'used': those seen in its logs."""
+    if not isinstance(value, dict) or not isinstance(value.get('ids'), list):
+        return None
+    at = stamp(value.get('at'))
+    ids = [m for m in value['ids'] if isinstance(m, str) and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}', m)]
+    if not ids or not at or not now - MAX_AGE <= at <= now + 120_000 or value.get('from') not in ('list', 'used'):
+        return None
+    return {'at': at, 'from': value['from'], 'ids': list(dict.fromkeys(ids))[:200]}
+
+
 def sanitize(snapshot, now=None):
     """Validate older files as if supplied by an outside integration."""
     now = now or int(time.time() * 1000)
@@ -118,6 +130,9 @@ def sanitize(snapshot, now=None):
         result['providers'][name] = {'status': state, 'windows': list(items.values())}
         if group.get('manual') is True:
             result['providers'][name]['manual'] = True
+        models = model_names(group.get('models'), now)
+        if models and state not in ('disabled', 'signed_out'):
+            result['providers'][name]['models'] = models
     return result
 
 
@@ -208,6 +223,8 @@ def merge(previous, current, now=None):
     result = sanitize(previous, now)
     for k, item in sanitize(current, now)['providers'].items():
         old = result['providers'].get(k)
+        if old and 'models' in old and item['status'] not in ('disabled', 'signed_out'):
+            item.setdefault('models', old['models'])        # limits come more often than lists of models
         if old and not old.get('manual') and not item.get('manual'):
             if item['status'] in ('missing', 'unavailable'):
                 item['windows'] = old['windows'] + item['windows']
@@ -278,6 +295,21 @@ def publish(snapshot, filename=None, *, auxiliary=False):
         clean = merge(previous, snapshot)
         atomic_json(path, clean)
         return clean
+
+
+def publish_models(models, filename=None):
+    """Add {provider: {'at', 'from', 'ids'}} to the published file. The limits in it stay as they are."""
+    path = filename or target()
+    if not models or not path.is_file():
+        return None
+    with _write_lock(path):
+        before = sanitize(read_json(path))
+        after = {**before, 'providers': {k: dict(v, models=models[k]) if k in models else v
+                                         for k, v in before['providers'].items()}}
+        after = sanitize(after)
+        if after['providers'] != before['providers']:
+            atomic_json(path, after)
+        return after
 
 
 def atomic_json(path, clean):

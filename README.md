@@ -1,4 +1,4 @@
-# ClaWus 2.10.1
+# ClaWus 2.11.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window.
 
@@ -19,6 +19,7 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 - Shows the used percentage and the reset time of every limit.
 - Sends a Windows message when a limit passes 80% and 95%, and when it is available again.
 - Shows whether you use a limit faster than its time passes.
+- Shows how many tokens Claude Code, Codex and Mistral Vibe used per day.
 - Finds the services that are signed in on your computer.
 - Tells you when a new version is out and installs it when you click **Update**.
 
@@ -39,13 +40,14 @@ A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settin
 - **White line:** it shows how much of the time has passed. If the bar is past the line, you are using the limit faster than the time passes. Rest the mouse on a bar to read this in words.
 - **Icon colour:** the tray icon flows from green over yellow (70%) to red (90%) as a limit fills up. It follows the fullest limit of all services. To follow one service, right-click the icon, open **Icon colour follows** and choose it. Grey means there is no current reading.
 - **Used or Left:** the switch at the bottom changes between the used and the remaining percentage.
+- **Tokens:** click **Tokens** for a chart of the last 7 or 30 days. Point at a day to read its numbers. The first count can take a few minutes if you have many logs. Cursor and Antigravity keep no counts on your computer.
 - **Look:** choose one of six themes, a colour filter, and the Classic or Pixel style.
 - **Add a service:** click **Add**. **Other…** adds any service with numbers you enter yourself.
 - **Change a card:** click **...** on it to turn it off, choose the plan or enter the numbers by hand.
 
 ## Privacy
 
-ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number.
+ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number. The token chart is counted from the logs on your computer; ClaWus keeps only the numbers, no text.
 
 ## Help
 
@@ -76,7 +78,7 @@ Nothing is estimated from conversations: a card without a live reading says so a
 
 ClaWus is also the local quota source for **Pixel AI Orchestra**. If that program is installed on the computer, a panel with a summary of the feed appears in the popup. Open **All windows** in it for the source and the observation time of every row.
 
-`%LOCALAPPDATA%\ClaWus\office-usage-v1.json` is a versioned feed of provider status and measurements. Times are UTC milliseconds. A window contains `period`, `scope`, `used`, `observed`, `reset`, `source` and optionally `money`. Monetary records contain only `used`, `cap` and `currency`. The empty sibling lock file serializes writes. The last successful data survives temporary failures without receiving a newer timestamp.
+`%LOCALAPPDATA%\ClaWus\office-usage-v1.json` is a versioned feed of provider status and measurements. Times are UTC milliseconds. A window contains `period`, `scope`, `used`, `observed`, `reset`, `source` and optionally `money`. Monetary records contain only `used`, `cap` and `currency`. A provider can also have `models`: `ids` (names only), `at`, and `from`, which is `list` for all the models the tool offers and `used` for those seen in its logs (Claude Code keeps no list). The empty sibling lock file serializes writes. The last successful data survives temporary failures without receiving a newer timestamp.
 
 Run `python -X utf8 office_bridge.py` to read a sanitized view with a local fallback for Claude and Codex. The optional `--refresh` reads supported usage endpoints and respects the tray settings. The local feed excludes prompts, filenames, account identifiers, access tokens and raw API responses.
 
@@ -110,11 +112,15 @@ ClaWus asks GitHub for a newer release half a minute after its start and then da
 | `collectors.py` | Incremental activity readers, service quotas, backoff and timing |
 | `office_dashboard.py` | Orchestra summary, detail table and manual-reading validation |
 | `office_bridge.py` | Allow-listed data contract, window normalization and atomic writes |
+| `token_usage.py` | Counts the tokens per day from the local logs, each log once and then only what is new |
+| `token_chart.py` | The window with the token chart |
+| `model_list.py` | Names of the models each tool offers, for the feed |
 | `language.py` | The words of the app in eight languages |
 | `pace.py` | Pace of a limit and which readings deserve a message |
 | `updater.py` | Newer release: find, download, verify, start the Setup |
 | `settings.json` | Local preferences, schema 5 |
 | `clawus-claude-snapshot.json` | Last successful Claude reading |
+| `clawus-tokens.db` | Token counts of the last 32 days: numbers, times and hashes, no text |
 | `clawus-debug.log` | Short diagnostics |
 | `tests` | Offline fixtures with fake data and an unmapped Tk test window |
 | `installer/ClaWus.nsi` | The Windows setup program (NSIS) |
