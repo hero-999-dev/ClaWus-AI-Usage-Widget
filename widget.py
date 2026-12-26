@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.12.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.13.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -27,7 +27,7 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--count-tokens']:     # the cou
 
 try:
     import tkinter as tk
-    from tkinter import ttk
+    from tkinter import font as tkfont, ttk
 except ImportError:
     raise SystemExit("tkinter is missing — reinstall Python and tick the 'tcl/tk' option.")
 
@@ -859,6 +859,8 @@ class App:
         shown = var
         if words:
             text, value, least = {}, {}, width
+            font = tkfont.Font(root=parent, font=(self._F, 9))
+            zero = font.measure('0')         # the unit of a list's width
             shown = tk.StringVar(master=parent)
             shown.trace_add('write', lambda *_: value[shown.get()] != var.get() and var.set(value[shown.get()]))
             var.trace_add('write', lambda *_: text[var.get()] != shown.get() and shown.set(text[var.get()]))
@@ -870,7 +872,7 @@ class App:
                 text.update({v: words(v) for v in values})
                 value.clear()
                 value.update({t: v for v, t in text.items()})
-                cb.configure(values=list(value), width=max(least, *map(len, value)))
+                cb.configure(values=list(value), width=max(least, *(max(len(t), -(-font.measure(t) // zero)) for t in value)))
                 shown.set(text.get(var.get(), var.get()))
             if parent.winfo_toplevel() is self._pop:
                 self._worded(name)
@@ -1031,6 +1033,9 @@ class App:
         pop.geometry(f"{W}x{H}+{sw-W-12}+{sh-H-56}")
         self._pop = pop
         pop.bind('<Button-1>', lambda _e: self._close_add())   # a click beside the Add list closes it
+        pop.bind('<Escape>', lambda _e: self._close_tokens())
+        for key, by in (('<Left>', -1), ('<Right>', 1)):
+            pop.bind(key, lambda e, by=by: self._tokens and self._tokens._step(e, by))
 
     def _build_content(self):
         """Build the popup's content for the current style, on top of the other style's."""
@@ -1083,6 +1088,7 @@ class App:
             self._behind = False
         self._gone = [*self._gone, *old]
         if self._visible:                    # the rest takes a second: _tidy does it once the popup is closed
+            self._put_on_top()
             self._root.after(250, lambda: [outer.place_forget() for outer in old if outer.winfo_exists()])
         else:
             self._prebuild()
@@ -1102,7 +1108,7 @@ class App:
     _behind = False          # True while the style that is not on screen gets built
 
     # ── the two styles, kept side by side ─────────────────────────────────────
-    _VIEW = ('_outer', '_cards', '_office', '_refresh_btn', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides', '_words')
+    _VIEW = ('_outer', '_grid', '_tokens_btn', '_cards', '_office', '_refresh_btn', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides', '_words')
 
     def _keep_view(self):
         """Remember the widgets (and the colours they wear) of the style on screen."""
@@ -1122,6 +1128,7 @@ class App:
         self._suv.set(self.S['startup'])
         self._lv.set(self.S['show'] == 'left')
         self._show_side()
+        self._name_tokens()
         self._sync_cards()
         self._refresh()
         self._fit_height()
@@ -1159,12 +1166,16 @@ class App:
         resize the popup. A visible popup keeps its bottom edge where it was."""
         self._pop.update_idletasks()
         self._need = {**getattr(self, '_need', {}), self._pixel: self._outer.winfo_reqheight()}
-        size = round(popup_width(self._cols) * self._scale), max(self._need.values())
+        height = max(self._need.values())
+        if self._tokens:                     # the chart may need more room than the cards it covers
+            height = max(height, self._outer.winfo_reqheight() - self._grid.winfo_reqheight() + self._tokens.need)
+        _left, top, _right, bottom = self._work_area()
+        size = round(popup_width(self._cols) * self._scale), min(height, bottom - top)
         if size == (self._W, self._H):
             return
         if self._visible:                    # the bottom right corner stays where it is
             x = self._pop.winfo_x() + self._W - size[0]
-            y = self._pop.winfo_y() + self._H - size[1]
+            y = max(top, self._pop.winfo_y() + self._H - size[1])
             self._pop.geometry(f"{size[0]}x{size[1]}+{x}+{y}")
         self._W, self._H = size
 
@@ -1196,10 +1207,10 @@ class App:
         lang.bind('<<ComboboxSelected>>', self._on_language)
         self._hover_help(lang, SETTING_HELP['Language'])
 
-        tokens = self._framed(h, '', self._open_tokens)
+        self._tokens_btn = tokens = self._framed(h, '', lambda: self._close_tokens() or self._open_tokens())
         tokens.master.pack_configure(padx=(0,8))
-        self._worded(lambda: self._button_text(tokens, tr('Tokens'), 6))
-        self._hover_help(tokens, 'Tokens used per day, as a chart.')
+        self._worded(self._name_tokens)
+        self._hover_help(tokens, lambda: tr('Back to the limits.' if self._tokens else 'Tokens used per day, as a chart.'))
 
         update = self._framed(h, '', self._do_update, width=13)
         update.master.pack_forget()
@@ -1227,7 +1238,7 @@ class App:
     def _mk_cards(self, p):
         C = self._C
         self._cards = {}
-        grid = tk.Frame(p, bg=C['bg'])
+        self._grid = grid = tk.Frame(p, bg=C['bg'])
         grid.pack(fill='both', expand=True, padx=14, pady=8)
         keys = self._shown()
         cols = self._cols
@@ -1799,7 +1810,6 @@ class App:
 
     def _reword(self):
         """Language change: same widgets, new texts, in both styles. Building them again took seconds."""
-        self._close_tokens()
         if self._office:
             self._office.close()
         self._close_add()
@@ -1820,11 +1830,11 @@ class App:
             self.__dict__.update(kept)
         self._show_update()
         self._need = {**self._need, **{v['_pixel']: v['_outer'].winfo_reqheight() for v in views}}
+        self._renew_tokens()
         self._fit_height()
 
     def _rebuild(self):
         """Style change: the shapes differ. Each style is built once and then only raised."""
-        self._close_tokens()
         if self._office:
             self._office.close()
         self._keep_view()
@@ -1836,6 +1846,7 @@ class App:
         else:
             self._office = None
             self._build_content()
+        self._renew_tokens()
 
     def _logo(self):
         logo = load_logo(self._px(28))
@@ -1845,7 +1856,6 @@ class App:
 
     def _recolor(self):
         """Theme / filter change: same widgets, new colours."""
-        self._close_tokens()
         old = self._C
         self._mk_colors()
         if self._logo_photo:
@@ -1856,6 +1866,7 @@ class App:
             self._swap_colors(dialog, old)
             self._title_bar(dialog)
         self._after_colors()
+        self._renew_tokens()
 
     def _swap_colors(self, top, old):
         """Recolour everything under `top` from the colours `old` to self._C. Every colour role
@@ -1976,11 +1987,11 @@ class App:
         """The popup is still where _park keeps it."""
         return self._pop.winfo_y() < -10000
 
-    _tokens = _token_store = None        # the token window, and the counts it keeps showing
+    _tokens = _token_store = None        # the token chart over the cards, and the counts it keeps showing
 
     def _open_tokens(self):
-        if self._tokens and self._tokens.open():
-            self._tokens.dialog.lift()
+        """Show the token chart in the place of the cards."""
+        if self._tokens:
             return
         if not self._visible:
             self._show()
@@ -1988,16 +1999,40 @@ class App:
             self._office.close()
         self._close_add()
         self._token_store = self._token_store or token_usage.Store()
-        self._tokens = token_chart.Window(self, self._token_store, chart_colors(self._C, self.S['cf']))
+        self._chart()
+        self._tokens.frame.focus_force()                 # for the arrow keys and Escape
+
+    def _chart(self):
+        kept = len(self._words)
+        self._tokens = token_chart.View(self, self._token_store, chart_colors(self._C, self.S['cf']))
+        del self._words[kept:]                           # a new language builds the chart again
+        self._name_tokens()
+        self._fit_height()
+
+    def _renew_tokens(self):
+        """Another style, theme or language: draw the chart again, then drop the old one below it."""
+        old = self._tokens
+        if old:
+            self._chart()
+            old.close()
 
     def _close_tokens(self):
-        if self._tokens:
-            self._tokens.close()
-            self._tokens = None
+        """Back to the cards. True if the chart was there."""
+        old, self._tokens = self._tokens, None
+        if not old:
+            return False
+        old.close()
+        self._name_tokens()
+        self._fit_height()
+        return True
+
+    def _name_tokens(self):
+        """The button says where it leads; it is as wide as the longer of its two names."""
+        names = tr('Token usage'), tr('Limits')
+        self._button_text(self._tokens_btn, names[bool(self._tokens)], max(map(len, names)))
 
     def _hide(self):
         self._visible = False
-        self._close_tokens()
         self._close_add()
         self._close_tip()
         for box in self._combos:                # an open list would stay on the screen as well
@@ -2006,6 +2041,7 @@ class App:
         if self._office:
             self._office.close()
         self._pop.withdraw()                    # gives the keyboard back to the program before
+        self._close_tokens()                    # the next opening shows the limits
         self._root.after(100, self._park)
 
     def _park(self):
@@ -2077,6 +2113,8 @@ class App:
                          if cfg.get('enabled', True) and cfg['mode'] == 'auto'}
         self._sync_cards()
         self._rescan(force=True)
+        if self._tokens:
+            self._tokens.count()
 
     _waiting = frozenset()        # services whose card says "checking…" until they answer
 

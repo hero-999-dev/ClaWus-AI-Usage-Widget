@@ -170,7 +170,7 @@ class WidgetLayout(unittest.TestCase):
             a._office._fill_table()
             self.assertEqual(sum(cv.type(i) == 'text' for i in cv.find_all()), 6*8)
 
-    def test_the_token_window(self):
+    def test_the_token_chart(self):
         a = self.app
         self.addCleanup(widget.language.use, 'en')
         days = {(date.today() - timedelta(days=n)).isoformat(): {'claude': (n * 1_000_000, 5, 1000), 'codex': (7, 7, 7)}
@@ -178,7 +178,7 @@ class WidgetLayout(unittest.TestCase):
         store = widget.token_usage.Store(self.path)
         store.start = lambda: None
         store.days = days
-        a._token_store, a._reveal, a._show = store, lambda _w: None, lambda: None
+        a._token_store, a._show = store, lambda: None
         for code in ('en', 'de', 'pl'):
             widget.language.use(code)
             for style in widget.STYLES:
@@ -186,8 +186,11 @@ class WidgetLayout(unittest.TestCase):
                 a._rebuild()
                 a._open_tokens()
                 win = a._tokens
-                win.dialog.update_idletasks()
-                self.assertGreaterEqual(win.dialog.winfo_width() or 1, 1)
+                self.assertIs(win.frame.master, a._grid)                          # in the place of the cards
+                self.assertIn(widget.tr('Limits'), a._tokens_btn.cget('text'))
+                for span, bars in (('7', 7), ('10', 10), ('15', 15), ('60', 60), ('90', 90), ('all', 39 + 1), ('7', 7)):
+                    win.span.set(span)
+                    self.assertEqual((len(win.rows), len(win.dates)), (bars, bars), span)
                 self.assertEqual(win._index(), len(win.dates) - 1)
                 win._pick(0)
                 self.assertIn(widget.language.day(win.dates[0]), win.note.cget('text'))
@@ -213,13 +216,46 @@ class WidgetLayout(unittest.TestCase):
                 texts = [win.canvas.itemcget(i, 'text') for i in win.canvas.find_all()]
                 self.assertEqual(texts, [widget.tr('No token counts found.')])
                 self.assertEqual((a._open_tokens(), a._tokens), (None, win))      # a second click opens no second one
-                win.close()
+                self.assertTrue(a._close_tokens())
+                self.assertFalse(a._close_tokens())
+                self.assertIn(widget.tr('Token usage'), a._tokens_btn.cget('text'))
                 a._open_tokens()                                                  # the choice is remembered
                 self.assertEqual((a._tokens.service.get(), a._tokens.span.get()), ('mistral', '30'))
-                a._recolor()
-                self.assertIsNone(a._tokens)
+                for change in (a._recolor, a._reword):                            # drawn again, still there
+                    old = a._tokens
+                    change()
+                    self.assertIsNot(a._tokens, old)
+                    self.assertFalse(old.frame)
+                    self.assertTrue(a._tokens.frame.winfo_exists())
+                a._close_tokens()
                 a._token_view = ('all', '7')
-        self.assertFalse([w for w in a._pop.winfo_children() if 'toplevel' in str(w) and w.winfo_viewable()])
+
+    def test_cards_stay_on_screen_when_one_is_added_or_dropped(self):
+        a = self.app
+        for visible in (True, False):
+            a._visible = visible
+            for on in (False, True):
+                a.S['services']['cursor']['enabled'] = on
+                a._relayout()
+                self.assertEqual(a._outer.winfo_manager(), 'place', (visible, on))
+        a._visible = False
+
+    def test_the_token_chart_follows_the_style_and_the_height(self):
+        a = self.app
+        store = a._token_store = widget.token_usage.Store(self.path)
+        store.start = a._show = lambda: None
+        words = len(a._words)
+        a._open_tokens()
+        self.assertEqual(len(a._words), words)
+        self.assertGreaterEqual(a._H, min(a._outer.winfo_reqheight() - a._grid.winfo_reqheight() + a._tokens.need,
+                                          a._work_area()[3] - a._work_area()[1]))
+        for style in reversed(widget.STYLES):
+            a.S['style'] = style
+            a._rebuild()
+            self.assertIs(a._tokens.frame.master, a._grid)
+            self.assertEqual(len([w for w in a._grid.winfo_children() if w is a._tokens.frame]), 1)
+        a._relayout()
+        self.assertIsNone(a._tokens)
 
     def test_a_side_window_takes_the_focus(self):
         win = widget.tk.Toplevel(self.root)
@@ -234,7 +270,7 @@ class WidgetLayout(unittest.TestCase):
         a = self.app
         store = a._token_store = widget.token_usage.Store(self.path)
         store.start = lambda: setattr(store, 'progress', .4)
-        a._reveal = a._show = lambda *_: None
+        a._show = lambda: None
         a._open_tokens()
         self.assertIn('40%', a._tokens.peak.cget('text'))
         store.progress, store.failed = None, True
@@ -242,7 +278,7 @@ class WidgetLayout(unittest.TestCase):
         self.assertEqual(a._tokens.peak.cget('text'), 'Could not read the logs.')
         self.assertIsNone(a._tokens._job)
         a._hide()
-        self.assertIsNone(a._tokens)
+        self.assertIsNone(a._tokens)                    # the next opening shows the limits
 
     def test_a_kept_style_comes_back_with_current_colours_and_settings(self):
         a = self.app

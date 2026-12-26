@@ -46,8 +46,8 @@ def span(number, unit):
     return f"{number}{'' if current == 'en' else ' '}{UNITS[current]['dhm'.index(unit)]}"
 
 
-def day(dt):
-    return f"{dt.day:02d} {MONTHS[current].split()[dt.month - 1]}"
+def day(dt, year=False):
+    return f"{dt.day:02d} {MONTHS[current].split()[dt.month - 1]}" + (f' {dt.year}' if year else '')
 
 
 # remarks that readers write with a number or a name inside
@@ -565,8 +565,14 @@ TEXT = {
          "Apri / Chiudi",
          "Otwórz / Zamknij",
          "Abrir / Fechar"),
-    "Tokens":
-        ("Token", "Token", "Tokens", "Tokens", "Token", "Tokeny", "Tokens"),
+    "Limits":
+        ("Limitler", "Limits", "Límites", "Limites", "Limiti", "Limity", "Limites"),
+    "Back to the limits.":
+        ("Limitlere dön.", "Zurück zu den Limits.", "Volver a los límites.", "Revenir aux limites.",
+         "Torna ai limiti.", "Wróć do limitów.", "Voltar aos limites."),
+    "All time":
+        ("Tüm zamanlar", "Gesamte Zeit", "Todo el tiempo", "Depuis le début", "Da sempre", "Cały czas",
+         "Todo o período"),
     "Token usage":
         ("Token kullanımı", "Token-Verbrauch", "Uso de tokens", "Tokens utilisés", "Uso dei token",
          "Zużycie tokenów", "Uso de tokens"),
@@ -583,10 +589,10 @@ TEXT = {
     "Output":
         ("Çıktı", "Ausgabe", "Salida", "Sortie", "Output", "Wyjście", "Saída"),
     "From cache":
-        ("Önbellekten", "Aus dem Cache", "De la caché", "Depuis le cache", "Dalla cache", "Z pamięci podręcznej",
+        ("Önbellekten", "Aus dem Cache", "De la caché", "Depuis le cache", "Dalla cache", "Z pamięci podr.",
          "Do cache"),
     "not in the chart":
-        ("grafikte yok", "nicht im Diagramm", "no está en el gráfico", "hors du graphique", "non nel grafico",
+        ("grafikte yok", "nicht im Bild", "no en el gráfico", "hors graphe", "non nel grafico",
          "poza wykresem", "fora do gráfico"),
     "{}: input {}, output {}, from cache {}":
         ("{}: girdi {}, çıktı {}, önbellekten {}", "{}: Eingabe {}, Ausgabe {}, aus dem Cache {}",

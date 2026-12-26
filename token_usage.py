@@ -1,7 +1,8 @@
 """How many tokens the AI tools on this computer used per day, counted from their own local logs.
 
 Claude Code, Codex and Mistral Vibe write the counts of every answer into their logs. Those logs can
-take gigabytes, so each file is read once and later only from where the last reading stopped. What is
+take gigabytes, so each file is read once and later only from where the last reading stopped. The
+counts stay when a tool deletes its old logs. What is
 kept (clawus-tokens.db beside the program): a hash per answer, its time and three numbers. No text, no
 project names, no paths. Nothing is estimated: a tool without counts in its logs is left out.
 
@@ -21,7 +22,8 @@ from pathlib import Path
 import collectors
 
 SERVICES = ('claude', 'codex', 'mistral')
-KEEP_DAYS = 32                      # the chart shows 30
+SINCE = 1_672_531_200               # 2023: none of the tools is older, an earlier time is a wrong clock
+_FORMAT = 1                         # 0 kept only the last 32 days
 _COMMIT_EVERY = 1.0
 _CHUNK = 4_000_000
 
@@ -195,8 +197,7 @@ class Counter:
         self.progress = 0
 
     def read(self):
-        now = time.time()
-        since = now - KEEP_DAYS * 86400
+        since = SINCE
         db = sqlite3.connect(self.path, timeout=5)
         try:
             db.executescript(
@@ -204,10 +205,11 @@ class Counter:
                 'CREATE TABLE IF NOT EXISTS answers(id INTEGER PRIMARY KEY, at INTEGER, service TEXT, input INTEGER,'
                 ' cache INTEGER, output INTEGER, file INTEGER);'
                 'CREATE TABLE IF NOT EXISTS result(id INTEGER PRIMARY KEY, progress REAL, days TEXT);')
-            db.execute('DELETE FROM answers WHERE at < ?', (since,))
-            db.execute('DELETE FROM files WHERE changed < ?', (int(since * 1e9),))
+            if db.execute('PRAGMA user_version').fetchone()[0] != _FORMAT:
+                db.execute('DELETE FROM files')          # read every log once more for its older answers
+                db.execute(f'PRAGMA user_version={_FORMAT}')
             known = {row[0]: row[1:] for row in db.execute('SELECT * FROM files')}
-            if known:
+            if db.execute('SELECT 1 FROM answers LIMIT 1').fetchone():
                 self._publish(db)
             todo = []
             for service, path, size, changed in _files(since):

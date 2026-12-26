@@ -105,6 +105,24 @@ class Counts(Home):
         self.store.read()
         self.assertEqual(sorted(self.store.days), [(here.date() - timedelta(days=n)).isoformat() for n in (1, 0)])
 
+    def test_old_answers_count_and_an_older_database_is_read_again(self):
+        old = NOW - timedelta(days=200)
+        self.put(self.LOG, claude('m1', 1, 1, at=old) + claude('m2', 2, 2))
+        self.today()
+        day = old.astimezone().date().isoformat()
+        self.assertEqual(self.store.days[day]['claude'], (11, 0, 1))
+        db = sqlite3.connect(self.store.path)               # as 2.12.0 left it: the file known, the old answer dropped
+        db.execute('DELETE FROM answers WHERE at < ?', (time.time() - 32 * 86400,))
+        db.execute('PRAGMA user_version=0')
+        db.commit()
+        db.close()
+        again = token_usage.Counter(self.store.path)
+        again.read()
+        self.assertEqual((again.days[day]['claude'], again.days[TODAY]['claude']), ((11, 0, 1), (12, 0, 2)))
+        (self.home / self.LOG).unlink()                     # the tool deletes its log, the counts stay
+        again.read()
+        self.assertEqual(again.days[day]['claude'], (11, 0, 1))
+
     def test_codex_uses_the_records_and_else_the_events(self):
         self.put('.codex/sessions/a.jsonl', event(100, 90, 40, 10) + event(100, 90, 40, 10) + event(130, 20, 0, 10))
         self.assertEqual(self.today('codex'), (70, 40, 20))
@@ -161,6 +179,12 @@ class Counts(Home):
         self.assertNotIn(b'jsonl', self.store.path.read_bytes())
 
 
+class Spans(unittest.TestCase):
+    def test_long_times_get_a_bar_per_week_or_four_weeks(self):
+        self.assertEqual([token_chart.bar_days(n) for n in (7, 60, 92, 93, 644, 645)], [1, 1, 1, 7, 7, 28])
+        self.assertEqual(token_chart.together([(1, 2)] * 5, 2), [(2, 4), (2, 4), (1, 2)])
+
+
 class Models(Home):
     def test_lists_kept_in_files(self):
         self.put('.codex/models_cache.json', json.dumps({'models': [{'slug': 'gpt-a'}, {'slug': 'b', 'visibility': 'hide'}]}))
@@ -212,7 +236,8 @@ class Chart(unittest.TestCase):
     def test_numbers(self):
         self.addCleanup(language.use, 'en')
         for n, text in ((0, '0'), (999, '999'), (1250, '1.2K'), (999_499, '999K'), (999_500, '1M'), (12_345_678, '12.3M'),
-                        (1_142_933_651, '1143M')):
+                        (999_499_999, '999M'), (1_142_933_651, '1.1B'),
+                        (115_715_000_000, '116B')):
             self.assertEqual(token_chart.number(n), text)
         language.use('tr')
         self.assertEqual(token_chart.number(12_345_678), '12,3M')

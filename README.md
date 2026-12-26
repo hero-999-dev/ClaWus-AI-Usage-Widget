@@ -1,4 +1,4 @@
-# ClaWus 2.12.0
+# ClaWus 2.13.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window.
 
@@ -40,7 +40,7 @@ A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settin
 - **White line:** it shows how much of the time has passed. If the bar is past the line, you are using the limit faster than the time passes. Rest the mouse on a bar to read this in words.
 - **Icon colour:** the tray icon flows from green over yellow (70%) to red (90%) as a limit fills up. It follows the fullest limit of all services. To follow one service, right-click the icon, open **Icon colour follows** and choose it. Grey means there is no current reading.
 - **Used or Left:** the switch at the bottom changes between the used and the remaining percentage.
-- **Tokens:** click **Tokens** for a chart of the last 7 or 30 days. Each service has its company's colour. Point at a day to read its numbers. The first count can take a few minutes if you have many logs. Cursor and Antigravity keep no counts on your computer.
+- **Token usage:** click **Token usage** to see a chart in the place of the limits, and **Limits** to go back. Choose the last 7, 10, 15, 30, 60 or 90 days, or all time. All time goes back as far as the logs on your computer; when it is long, a bar stands for a week. Each service has its company's colour. Point at a day to read its numbers. The first count can take a few minutes if you have many logs. Cursor and Antigravity keep no counts on your computer.
 - **Look:** choose one of six themes, a colour filter, and the Classic or Pixel style.
 - **Add a service:** click **Add**. **Other…** adds any service with numbers you enter yourself.
 - **Change a card:** click **...** on it to turn it off, choose the plan or enter the numbers by hand.
@@ -113,14 +113,14 @@ ClaWus asks GitHub for a newer release half a minute after its start and then da
 | `office_dashboard.py` | Orchestra summary, detail table and manual-reading validation |
 | `office_bridge.py` | Allow-listed data contract, window normalization and atomic writes |
 | `token_usage.py` | Counts the tokens per day from the local logs, each log once and then only what is new |
-| `token_chart.py` | The window with the token chart |
+| `token_chart.py` | The token chart that takes the place of the cards |
 | `model_list.py` | Names of the models each tool offers, for the feed |
 | `language.py` | The words of the app in eight languages |
 | `pace.py` | Pace of a limit and which readings deserve a message |
 | `updater.py` | Newer release: find, download, verify, start the Setup |
 | `settings.json` | Local preferences, schema 5 |
 | `clawus-claude-snapshot.json` | Last successful Claude reading |
-| `clawus-tokens.db` | Token counts of the last 32 days: numbers, times and hashes, no text |
+| `clawus-tokens.db` | Token counts per answer: numbers, times and hashes, no text |
 | `clawus-debug.log` | Short diagnostics |
 | `tests` | Offline fixtures with fake data and an unmapped Tk test window |
 | `installer/ClaWus.nsi` | The Windows setup program (NSIS) |

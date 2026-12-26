@@ -1,4 +1,4 @@
-"""The window with the tokens used per day, drawn from the counts of token_usage."""
+"""The tokens used per day, in the place of the cards, drawn from the counts of token_usage."""
 import tkinter as tk
 import tkinter.font as tkfont
 from datetime import date, timedelta
@@ -8,7 +8,8 @@ import screens
 from language import tr
 
 NAMES = {'claude': 'Claude', 'codex': 'Codex', 'mistral': 'Mistral Vibe'}
-SPANS = ('7', '30')
+SPANS = ('7', '10', '15', '30', '60', '90', 'all')
+DAY_BARS = 92          # longer times get a bar per 7 days, or per 28 when those are too many as well
 # Each service in its company's colour: Claude's orange, OpenAI's green, Mistral's yellow (its orange is
 # too close to Claude's). Every set stays apart for every eye type (tests/test_tokens.py), so the
 # "Weak ..." filters need no colours of their own.
@@ -17,10 +18,11 @@ SERVICE_COLORS = {'dark': ('#D97757', '#2BD4A8', '#FFD800'), 'light': ('#B8532F'
 
 
 def number(n):
-    """1234567 as "1.2M": three digits at most below a thousand millions."""
+    """1234567 as "1.2M": three digits at most."""
     if n < 1000:
         return str(n)
-    n, unit = (n / 1000, 'K') if n < 999_500 else (n / 1_000_000, 'M')
+    n, unit = next((n / size, unit) for size, unit in ((1000, 'K'), (10**6, 'M'), (10**9, 'B'))
+                   if n < 999.5 * size or unit == 'B')
     text = f'{n:.1f}' if n < 99.95 else f'{n:.0f}'
     text = text.removesuffix('.0')
     return (text if language.current == 'en' else text.replace('.', ',')) + unit
@@ -67,36 +69,39 @@ def parts(days, dates, service):
     return list(zip(*([row[0] + row[2] for row in totals(days, dates, k)] for k in NAMES)))
 
 
-class Window:
+def bar_days(n):
+    """How many days one bar stands for when n days are shown."""
+    return 1 if n <= DAY_BARS else 7 if n <= DAY_BARS * 7 else 28
+
+
+def together(rows, size):
+    """The rows added up in groups of `size`."""
+    return [tuple(map(sum, zip(*rows[i:i + size]))) for i in range(0, len(rows), size)]
+
+
+class View:
     def __init__(self, owner, store, colors):
         """`colors`: {service: (input, output)}; with all services shown the first one stands for the service."""
         self.owner, self.store = owner, store
         C, f, px = owner._C, owner._F, owner._px
         self.C, self.colors = C, colors
         self._job, self._seen, self._day, self._cols = None, None, None, None
-        dlg = self.dialog = tk.Toplevel(owner._pop)
-        dlg.withdraw()
-        dlg.title('ClaWus · ' + tr('Token usage'))
-        dlg.configure(bg=C['card'])
-        dlg.transient(owner._pop)
-        dlg.bind('<Escape>', self.close)
-        dlg.protocol('WM_DELETE_WINDOW', self.close)
-        dlg.bind('<Left>', lambda e: self._step(e, -1))
-        dlg.bind('<Right>', lambda e: self._step(e, 1))
+        dlg = self.frame = tk.Frame(owner._grid, bg=C['card'], highlightbackground=C['border'],
+                                    highlightthickness=2 if owner._pixel else 1)
 
         def label(parent, text='', color='text', size=9, bold=False):
             return tk.Label(parent, text=text, fg=C[color], bg=C['card'], anchor='w', justify='left',
                             font=(f, size, 'bold') if bold else (f, size))
 
         top = tk.Frame(dlg, bg=C['card'])
-        top.pack(fill='x', padx=16, pady=(13, 8))
+        top.pack(fill='x', padx=16, pady=(10, 6))
         label(top, tr('Token usage'), size=13, bold=True).pack(side='left')
         # kept across openings: whoever looks at Codex looks at Codex again
         self.service = tk.StringVar(dlg, owner.__dict__.get('_token_view', ('all', '7'))[0])
         self.span = tk.StringVar(dlg, owner.__dict__.get('_token_view', ('all', '7'))[1])
         services = {'all': tr('All services'), **NAMES}
         owner._combo(top, self.service, list(services), 12, services.get).pack(side='right')
-        owner._combo(top, self.span, list(SPANS), 12, lambda n: tr('Last {} days', n)).pack(side='right', padx=(0, 8))
+        owner._combo(top, self.span, list(SPANS), 12, lambda n: tr('All time') if n == 'all' else tr('Last {} days', n)).pack(side='right', padx=(0, 8))
         for var in (self.service, self.span):
             var.trace_add('write', self._choose)
 
@@ -143,42 +148,40 @@ class Window:
         self.peak.pack(fill='x', padx=16, pady=(2, 0))
         self.foot = label(dlg, tr('Counted from the logs on this computer. Cursor and Antigravity keep no counts there.'),
                           'muted')
-        self.foot.pack(fill='x', padx=16, pady=(2, 12))
+        self.foot.pack(fill='x', padx=16, pady=(2, 8))
 
         screens.scale_tree(dlg, owner._scale)
         self.fonts = [tkfont.Font(root=dlg, family=f, size=screens.font_size(n, owner._scale)) for n in (9, 11)]
-        cv.config(width=px(620), height=px(220))
-        # what only one of the two views shows, with its place: _views takes it away and puts it back
+        cv.config(width=px(620), height=px(150))
+        for text in (self.note, self.split, self.peak, self.foot):
+            text.config(wraplength=owner._W - px(2 * 18 + 2 * 16 + 6))
+        # what only one of the two views shows, with its place: _fill takes it away and puts it back
         self._places = [(w, {**w.pack_info(), 'before': after}) for w, after in (
             (self.legend, cv), (self.split, self.peak), *((s, s.master.winfo_children()[1]) for s in self.swatches))]
         self.store.start()
-        dlg.update_idletasks()                           # measured with both, so either view has room
-        size = dlg.winfo_reqwidth(), dlg.winfo_reqheight()
         self._fill()
+        dlg.place(x=px(4), y=px(4), relwidth=1, relheight=1, width=-px(8), height=-px(8))
         dlg.update_idletasks()
-        left, top_edge, right, bottom = owner._work_area()
-        width, height = min(right-left-48, size[0]), min(bottom-top_edge-52, size[1])
-        for text in (self.note, self.split, self.peak, self.foot):
-            text.config(wraplength=width - px(32))
-        x = max(left+6, min(right-width-24, owner._pop.winfo_rootx()+18))
-        y = max(top_edge+6, min(bottom-height-60, owner._pop.winfo_rooty()+26))
-        dlg.geometry(f'{width}x{height}+{x}+{y}')
-        dlg.minsize(min(width, px(460)), min(height, px(330)))
-        owner._title_bar(dlg)
-        dlg.attributes('-topmost', True)
-        owner._reveal(dlg)
-        if self.open():
-            self._watch()
+        # the height it needs, with room for what only the chart of all services shows
+        self.need = dlg.winfo_reqheight() + px(8) + (0 if self.legend.winfo_manager() else
+                                                     self.legend.winfo_reqheight() + self.split.winfo_reqheight() + px(10))
+        self._watch()
 
     def open(self):
-        return bool(self.dialog and self.dialog.winfo_exists())
+        return bool(self.frame and self.frame.winfo_exists())
 
     def close(self, *_):
         if self.open():
             if self._job:
-                self.dialog.after_cancel(self._job)
-            self.dialog.destroy()
-        self.dialog = self._job = None
+                self.frame.after_cancel(self._job)
+            self.frame.destroy()
+        self.frame = self._job = None
+
+    def count(self):
+        """Look for new tokens now."""
+        self.store.start()
+        if not self._job:
+            self._watch()
 
     # ── what is shown ──────────────────────────────────────────────────────
     def _watch(self):
@@ -190,7 +193,7 @@ class Window:
         if self._seen != self._state():
             self._fill()
         if busy:
-            self._job = self.dialog.after(300, self._watch)
+            self._job = self.frame.after(300, self._watch)
 
     def _state(self):
         done = self.store.progress
@@ -204,10 +207,20 @@ class Window:
     def _fill(self):
         self._seen = self._state()
         today = date.today()
-        self.dates = [today - timedelta(days=n) for n in range(int(self.span.get()) - 1, -1, -1)]
-        service = self.service.get()
-        self.rows = totals(self.store.days, self.dates, service)
-        self.parts = parts(self.store.days, self.dates, service)
+        span, service = self.span.get(), self.service.get()
+        if span == 'all':                                # from the first day with a count
+            n = max(7, (today - date.fromisoformat(min(self.store.days, default=today.isoformat()))).days + 1)
+        else:
+            n = int(span)
+        self.size = size = bar_days(n)
+        self.years = n > 300                             # the same day may come twice
+        n = -(-n // size) * size
+        days = [today - timedelta(days=i) for i in range(n - 1, -1, -1)]
+        self.dates = days[::size]                        # the first day of each bar
+        self.rows = together(totals(self.store.days, days, service), size)
+        single = parts(self.store.days, days, service)
+        self.parts = together(single, size)
+        self.highest = max(((sum(row), day) for row, day in zip(single, days)), key=lambda x: x[0])
         self.inks = [pair[0] for pair in self.colors.values()] if service == 'all' else self.colors[service]
         for i, (widget, place) in enumerate(self._places):
             if (i < 2) == (service == 'all'):
@@ -234,7 +247,7 @@ class Window:
         small, big = self.fonts
         heights = [sum(row) for row in self.parts]
         top = max(heights)
-        self._tell(top, heights)
+        self._tell()
         if not top:
             text = '' if self.store.progress is not None else tr('No token counts found.')
             cv.create_text(w // 2, h // 2, text=text, font=big, fill=C['muted'])
@@ -252,8 +265,12 @@ class Window:
             cv.create_line(x0, y, w, y, fill=C['muted'] if t == 0 else C['border'])
             cv.create_text(x0 - px(6), y, text=number(t), anchor='e', font=small, fill=C['muted'])
         bar = max(2, min(px(44), round(slot * .7)))
-        every = 1 if len(heights) <= 10 else 5
-        for i, (day, row) in enumerate(zip(self.dates, self.parts)):
+        names = [language.day(day, self.years) for day in self.dates]
+        room = max(map(small.measure, names)) + px(10)
+        # where the last name begins: it may have moved in from the edge
+        free = min(w - px(3) - small.measure(names[-1]), x0 + slot * (len(names) - .5) - small.measure(names[-1]) / 2)
+        every = next((n for n in (1, 2, 5, 10, 20) if slot * n >= room), 50)
+        for i, (name, row) in enumerate(zip(names, self.parts)):
             x = round(x0 + slot * i + (slot - bar) / 2)
             low = y0
             for value, color in zip(row, self.inks):
@@ -268,17 +285,24 @@ class Window:
                 back = C['bg'] if i == chosen else C['card']
                 for y in range(y0 - px(5), low, -px(6)):
                     cv.create_rectangle(x, y, x + bar, y + px(1), fill=back, width=0)
-            if (len(heights) - 1 - i) % every == 0:
-                middle, edge = x + bar / 2, w - px(3)
-                fits = middle + small.measure(language.day(day)) / 2 <= edge        # else it ends at the edge
-                cv.create_text(middle if fits else edge, h, text=language.day(day), anchor='s' if fits else 'se',
+            middle, edge, last = x + bar / 2, w - px(3), i == len(heights) - 1
+            if last or (len(heights) - 1 - i) % every == 0 and middle + small.measure(name) / 2 + px(8) <= free:
+                fits = middle + small.measure(name) / 2 <= edge        # else it ends at the edge
+                cv.create_text(middle if fits else edge, h, text=name, anchor='s' if fits else 'se',
                                font=small, fill=C['text'] if i == chosen else C['muted'])
 
-    def _tell(self, top, heights):
+    def _name(self, i):
+        """The day of a bar, or its first and last day."""
+        first = self.dates[i]
+        name = language.day(first, self.years)
+        return name if self.size == 1 else f'{name} – {language.day(first + timedelta(days=self.size - 1), self.years)}'
+
+    def _tell(self):
         done = self.store.progress
         i = self._index()
+        top, day = self.highest
         n_in, cache, n_out = map(number, self.rows[i])
-        self.note.config(text=tr('{}: input {}, output {}, from cache {}', language.day(self.dates[i]), n_in, n_out, cache))
+        self.note.config(text=tr('{}: input {}, output {}, from cache {}', self._name(i), n_in, n_out, cache))
         self.split.config(text=' · '.join(f'{name} {number(n)}' for name, n in zip(NAMES.values(), self.parts[i]) if n)
                           if self.service.get() == 'all' else '')
         if done is not None:
@@ -286,7 +310,7 @@ class Window:
         elif self.store.failed:
             text = tr('Could not read the logs.')
         elif top:
-            text = tr('Highest day: {}, {} without cache', language.day(self.dates[heights.index(top)]), number(top))
+            text = tr('Highest day: {}, {} without cache', language.day(day, self.years), number(top))
         else:
             text = ''
         self.peak.config(text=text)
