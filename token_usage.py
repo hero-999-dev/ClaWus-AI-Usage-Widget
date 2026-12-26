@@ -2,7 +2,8 @@
 
 Claude Code, Codex and Mistral Vibe write the counts of every answer into their logs. Those logs can
 take gigabytes, so each file is read once and later only from where the last reading stopped. The
-counts stay when a tool deletes its old logs. What is
+counts stay when a tool deletes its old logs. Antigravity and Cursor keep no counts themselves: theirs
+come from Pixel AI Orchestra's records of the calls it made. What is
 kept (clawus-tokens.db beside the program): a hash per answer, its time and three numbers. No text, no
 project names, no paths. Nothing is estimated: a tool without counts in its logs is left out.
 
@@ -21,7 +22,9 @@ from pathlib import Path
 
 import collectors
 
-SERVICES = ('claude', 'codex', 'mistral')
+SERVICES = ('claude', 'codex', 'mistral', 'antigravity', 'cursor')
+# Orchestra's name for a service: ours. Only the services without counts of their own are read there.
+ORCHESTRA = {'google': 'antigravity', 'cursor': 'cursor'}
 SINCE = 1_672_531_200               # 2023: none of the tools is older, an earlier time is a wrong clock
 _FORMAT = 1                         # 0 kept only the last 32 days
 _COMMIT_EVERY = 1.0
@@ -82,6 +85,12 @@ def _bases():
     return {'claude': Path(os.environ.get('CLAUDE_CONFIG_DIR') or home / '.claude') / 'projects',
             'codex': Path(os.environ.get('CODEX_HOME') or home / '.codex') / 'sessions',
             'mistral': home / '.vibe' / 'logs'}
+
+
+def _ledgers():
+    """Where Pixel AI Orchestra keeps its calls, under its name of today and the one before."""
+    base = Path(os.environ.get('APPDATA') or collectors.HOME / 'AppData' / 'Roaming')
+    return [base / name / 'pixel-office' / 'office.sqlite' for name in ('Pixel AI Orchestra', 'Test Orchestra')]
 
 
 def _files(since):
@@ -209,6 +218,7 @@ class Counter:
                 db.execute('DELETE FROM files')          # read every log once more for its older answers
                 db.execute(f'PRAGMA user_version={_FORMAT}')
             known = {row[0]: row[1:] for row in db.execute('SELECT * FROM files')}
+            self._orchestra(db, since)
             if db.execute('SELECT 1 FROM answers LIMIT 1').fetchone():
                 self._publish(db)
             todo = []
@@ -311,6 +321,28 @@ class Counter:
             db.execute('DELETE FROM answers WHERE file=? AND service=?', (state['id'], service))
         if answer:
             self._add(db, service, answer, state['id'], since)
+
+    def _orchestra(self, db, since):
+        """The finished calls whose numbers the service itself reported; Orchestra's estimates are left out."""
+        for path in _ledgers():
+            if not path.is_file():
+                continue
+            try:
+                ledger = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
+                try:
+                    calls = ledger.execute(
+                        "SELECT id, pool, at, json_extract(data, '$.meter.in'), json_extract(data, '$.meter.cached'),"
+                        " json_extract(data, '$.meter.out') FROM attempts WHERE mode='live' AND ended IS NOT NULL"
+                        " AND json_extract(data, '$.meter.source')='reported'").fetchall()
+                finally:
+                    ledger.close()
+            except sqlite3.Error as exc:             # busy, or another version's: the logs still count
+                collectors._dbg(f'orchestra tokens failed: {type(exc).__name__}')
+                continue
+            for key, pool, at, given, cached, out in calls:
+                if pool in ORCHESTRA and _count(at):
+                    counts = _openai(dict(input_tokens=given, cached_input_tokens=cached, output_tokens=out))
+                    self._add(db, ORCHESTRA[pool], (f'orchestra:{key}', at / 1000, *counts), _hash(str(path)), since)
 
     def _session(self, db, path, size, since):
         """Mistral Vibe keeps one total per session, rewritten as it grows; it counts on the day it began."""

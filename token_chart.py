@@ -7,14 +7,18 @@ import language
 import screens
 from language import tr
 
-NAMES = {'claude': 'Claude', 'codex': 'Codex', 'mistral': 'Mistral Vibe'}
+NAMES = {'claude': 'Claude', 'codex': 'Codex', 'mistral': 'Mistral Vibe', 'antigravity': 'Antigravity', 'cursor': 'Cursor'}
+IF_USED = ('antigravity', 'cursor')      # counted only through Pixel AI Orchestra: without counts they are not named
 SPANS = ('7', '10', '15', '30', '60', '90', 'all')
 DAY_BARS = 92          # longer times get a bar per 7 days, or per 28 when those are too many as well
 # Each service in its company's colour: Claude's orange, OpenAI's green, Mistral's yellow (its orange is
-# too close to Claude's). Every set stays apart for every eye type (tests/test_tokens.py), so the
-# "Weak ..." filters need no colours of their own.
-SERVICE_COLORS = {'dark': ('#D97757', '#2BD4A8', '#FFD800'), 'light': ('#B8532F', '#10A37F', '#C79200'),
-                  'light strong': ('#9A3D1A', '#0A6B53', '#A67C00')}
+# too close to Claude's), Google's blue, Cursor's white or black. Every set stays apart for every eye
+# type (tests/test_tokens.py), so the "Weak ..." filters need no colours of their own.
+SERVICE_COLORS = {'dark': ('#D97757', '#2BD4A8', '#FFD800', '#4285F4', '#FFFFFF'),
+                  'light': ('#B8532F', '#10A37F', '#C79200', '#1967D2', '#262626'),
+                  'light strong': ('#9A3D1A', '#10A37F', '#A67C00', '#174EA6', '#262626'),
+                  'gray dark': ('#C0C0C0', '#878787', '#E1E1E1', '#A5A5A5', '#FFFFFF'),
+                  'gray light': ('#696969', '#262626', '#9C9C9C', '#474747', '#000000')}
 
 
 def number(n):
@@ -37,10 +41,9 @@ def axis_step(top):
 
 
 def service_colors(C, dark, gray, strong):
-    """{service: colour} on this card. Grayscale has no hues: there the services are three greys."""
-    row = (C['best'], C['good'], C['avoid']) if gray else \
-        SERVICE_COLORS['dark' if dark else 'light strong' if strong else 'light']
-    return dict(zip(NAMES, row))
+    """{service: colour} on this card. Grayscale has no hues: there the services are five greys."""
+    kind = 'dark' if dark else 'light'
+    return dict(zip(NAMES, SERVICE_COLORS['gray ' + kind if gray else 'light strong' if strong and not dark else kind]))
 
 
 def series_colors(base, C, contrast, rgb):
@@ -100,7 +103,12 @@ class View:
         self.service = tk.StringVar(dlg, owner.__dict__.get('_token_view', ('all', '7'))[0])
         self.span = tk.StringVar(dlg, owner.__dict__.get('_token_view', ('all', '7'))[1])
         services = {'all': tr('All services'), **NAMES}
-        owner._combo(top, self.service, list(services), 12, services.get).pack(side='right')
+        self.named = self._named()
+        if self.service.get() not in ('all', *self.named):
+            self.service.set('all')
+        self.choices = ['all', *self.named]
+        self.services = owner._combo(top, self.service, self.choices, 12, services.get)
+        self.services.pack(side='right')
         owner._combo(top, self.span, list(SPANS), 12, lambda n: tr('All time') if n == 'all' else tr('Last {} days', n)).pack(side='right', padx=(0, 8))
         for var in (self.service, self.span):
             var.trace_add('write', self._choose)
@@ -126,15 +134,15 @@ class View:
         # the key of the chart with all services: colour, name and tokens of each
         self.legend = tk.Frame(dlg, bg=C['card'])
         self.legend.pack(fill='x', padx=16, pady=(8, 0))
-        self.shares = {}
-        for column, (key, name) in enumerate(NAMES.items()):
-            self.legend.columnconfigure(column, weight=1, uniform='share')
-            cell = tk.Frame(self.legend, bg=C['card'])
-            cell.grid(row=0, column=column, sticky='w')
+        self.shares, self.keys = {}, {}
+        for key, name in NAMES.items():
+            cell = self.keys[key] = tk.Frame(self.legend, bg=C['card'])
             tk.Frame(cell, bg=colors[key][0], width=10, height=10).pack(side='left', padx=(3, 3))
             label(cell, name, 'muted').pack(side='left')
             self.shares[key] = label(cell, '0', bold=True)
             self.shares[key].pack(side='left')
+
+        self._name_services()
 
         cv = self.canvas = tk.Canvas(dlg, bg=C['card'], highlightthickness=0, bd=0)
         cv.pack(fill='both', expand=True, padx=16, pady=(10, 4))
@@ -146,7 +154,7 @@ class View:
         self.split.pack(fill='x', padx=16, pady=(2, 0))
         self.peak = label(dlg, color='muted')
         self.peak.pack(fill='x', padx=16, pady=(2, 0))
-        self.foot = label(dlg, tr('Counted from the logs on this computer. Cursor and Antigravity keep no counts there.'),
+        self.foot = label(dlg, tr('Counted from the logs on this computer. Cursor and Antigravity keep no counts there: only their use through Pixel AI Orchestra is shown.'),
                           'muted')
         self.foot.pack(fill='x', padx=16, pady=(2, 8))
 
@@ -199,6 +207,19 @@ class View:
         done = self.store.progress
         return self.store.version, None if done is None else int(done * 100), self.store.failed
 
+    def _named(self):
+        """The services the list and the key of the colours name."""
+        return [k for k in NAMES if k not in IF_USED or any(k in rows for rows in self.store.days.values())]
+
+    def _name_services(self):
+        for column, key in enumerate(NAMES):
+            here = key in self.named
+            self.legend.columnconfigure(column, weight=int(here))      # each as wide as its text, the rest shared out
+            if here:
+                self.keys[key].grid(row=0, column=column, sticky='w')
+            else:
+                self.keys[key].grid_remove()
+
     def _choose(self, *_):
         self.owner._token_view = (self.service.get(), self.span.get())
         self._day = None
@@ -206,6 +227,11 @@ class View:
 
     def _fill(self):
         self._seen = self._state()
+        if self.named != self._named():                  # the first count has found another service
+            self.named = self._named()
+            self.choices[:] = ['all', *self.named]
+            self.services.rename()
+            self._name_services()
         today = date.today()
         span, service = self.span.get(), self.service.get()
         if span == 'all':                                # from the first day with a count

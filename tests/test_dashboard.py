@@ -211,6 +211,20 @@ class WidgetLayout(unittest.TestCase):
                 win.service.set('all')                                            # and back again
                 self.assertTrue(win.legend.winfo_manager())
                 self.assertFalse(any(s.winfo_manager() for s in win.swatches))
+                self.assertEqual(win.choices, ['all', 'claude', 'codex', 'mistral'])
+                self.assertFalse(win.keys['cursor'].winfo_manager())
+                day = days[max(days)]
+                day['cursor'] = (3, 3, 3)                                         # a count finds another service
+                store.version += 1
+                win._watch()
+                self.assertEqual(win.choices, ['all', 'claude', 'codex', 'mistral', 'cursor'])
+                self.assertEqual(len(win.services.cget('values')), 5)
+                self.assertTrue(win.keys['cursor'].winfo_manager())
+                self.assertFalse(win.keys['antigravity'].winfo_manager())
+                del day['cursor']
+                store.version += 1
+                win._watch()
+                self.assertFalse(win.keys['cursor'].winfo_manager())
                 win.service.set('codex')
                 win.service.set('mistral')
                 texts = [win.canvas.itemcget(i, 'text') for i in win.canvas.find_all()]

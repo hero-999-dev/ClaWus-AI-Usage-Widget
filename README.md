@@ -1,4 +1,4 @@
-# ClaWus 2.13.0
+# ClaWus 2.14.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window.
 
@@ -19,7 +19,7 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 - Shows the used percentage and the reset time of every limit.
 - Sends a Windows message when a limit passes 80% and 95%, and when it is available again.
 - Shows whether you use a limit faster than its time passes.
-- Shows how many tokens Claude Code, Codex and Mistral Vibe used per day.
+- Shows how many tokens Claude Code, Codex and Mistral Vibe used per day, and Antigravity and Cursor when you use them through Pixel AI Orchestra.
 - Finds the services that are signed in on your computer.
 - Tells you when a new version is out and installs it when you click **Update**.
 
@@ -40,14 +40,14 @@ A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settin
 - **White line:** it shows how much of the time has passed. If the bar is past the line, you are using the limit faster than the time passes. Rest the mouse on a bar to read this in words.
 - **Icon colour:** the tray icon flows from green over yellow (70%) to red (90%) as a limit fills up. It follows the fullest limit of all services. To follow one service, right-click the icon, open **Icon colour follows** and choose it. Grey means there is no current reading.
 - **Used or Left:** the switch at the bottom changes between the used and the remaining percentage.
-- **Token usage:** click **Token usage** to see a chart in the place of the limits, and **Limits** to go back. Choose the last 7, 10, 15, 30, 60 or 90 days, or all time. All time goes back as far as the logs on your computer; when it is long, a bar stands for a week. Each service has its company's colour. Point at a day to read its numbers. The first count can take a few minutes if you have many logs. Cursor and Antigravity keep no counts on your computer.
+- **Token usage:** click **Token usage** to see a chart in the place of the limits, and **Limits** to go back. Choose the last 7, 10, 15, 30, 60 or 90 days, or all time. All time goes back as far as the logs on your computer; when it is long, a bar stands for a week. Each service has its company's colour. Point at a day to read its numbers. The first count can take a few minutes if you have many logs. Cursor and Antigravity keep no counts on your computer. If you use them through Pixel AI Orchestra, the chart shows that use; what you do in their own apps is missing.
 - **Look:** choose one of six themes, a colour filter, and the Classic or Pixel style.
 - **Add a service:** click **Add**. **Other…** adds any service with numbers you enter yourself.
 - **Change a card:** click **...** on it to turn it off, choose the plan or enter the numbers by hand.
 
 ## Privacy
 
-ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number. The token chart is counted from the logs on your computer; ClaWus keeps only the numbers, no text.
+ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number. The token chart is counted from the logs on your computer and from Pixel AI Orchestra's records, if you have it; ClaWus keeps only the numbers, no text.
 
 ## Help
 

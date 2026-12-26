@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.13.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.14.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -874,6 +874,7 @@ class App:
                 value.update({t: v for v, t in text.items()})
                 cb.configure(values=list(value), width=max(least, *(max(len(t), -(-font.measure(t) // zero)) for t in value)))
                 shown.set(text.get(var.get(), var.get()))
+            cb.rename = name                 # to be called when `values` has changed
             if parent.winfo_toplevel() is self._pop:
                 self._worded(name)
             else:                            # a dialog's list is gone before the language can change

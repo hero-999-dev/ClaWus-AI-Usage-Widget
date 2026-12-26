@@ -616,14 +616,14 @@ TEXT = {
         ("Token kaydı bulunamadı.", "Keine Token-Zahlen gefunden.", "No se encontraron datos de tokens.",
          "Aucun nombre de tokens trouvé.", "Nessun dato sui token trovato.", "Nie znaleziono danych o tokenach.",
          "Nenhum dado de tokens encontrado."),
-    "Counted from the logs on this computer. Cursor and Antigravity keep no counts there.":
-        ("Bu bilgisayardaki kayıtlardan sayılır. Cursor ve Antigravity bu sayıları kaydetmez.",
-         "Aus den Protokollen auf diesem Computer gezählt. Cursor und Antigravity speichern dort keine Zahlen.",
-         "Contado a partir de los registros de este equipo. Cursor y Antigravity no guardan ahí estos datos.",
-         "Compté à partir des journaux de cet ordinateur. Cursor et Antigravity n’y gardent pas ces nombres.",
-         "Contati dai registri di questo computer. Cursor e Antigravity non vi salvano questi dati.",
-         "Policzone z dzienników na tym komputerze. Cursor i Antigravity nie zapisują tam tych danych.",
-         "Contado a partir dos registros deste computador. Cursor e Antigravity não guardam esses números."),
+    "Counted from the logs on this computer. Cursor and Antigravity keep no counts there: only their use through Pixel AI Orchestra is shown.":
+        ("Bu bilgisayardaki kayıtlardan sayılır. Cursor ve Antigravity bu sayıları kaydetmez: yalnızca Pixel AI Orchestra üzerinden kullanımları görünür.",
+         "Aus den Protokollen auf diesem Computer gezählt. Cursor und Antigravity speichern dort keine Zahlen: Gezeigt wird nur ihre Nutzung über Pixel AI Orchestra.",
+         "Contado a partir de los registros de este equipo. Cursor y Antigravity no guardan ahí estos datos: solo se muestra su uso a través de Pixel AI Orchestra.",
+         "Compté à partir des journaux de cet ordinateur. Cursor et Antigravity n’y gardent pas ces nombres : seule leur utilisation via Pixel AI Orchestra est affichée.",
+         "Contati dai registri di questo computer. Cursor e Antigravity non vi salvano questi dati: è mostrato solo il loro uso tramite Pixel AI Orchestra.",
+         "Policzone z dzienników na tym komputerze. Cursor i Antigravity nie zapisują tam tych danych: widać tylko ich użycie przez Pixel AI Orchestra.",
+         "Contado a partir dos registros deste computador. Cursor e Antigravity não guardam esses números: só aparece o uso deles pelo Pixel AI Orchestra."),
     "Refresh now":
         ("Şimdi yenile",
          "Jetzt neu laden",

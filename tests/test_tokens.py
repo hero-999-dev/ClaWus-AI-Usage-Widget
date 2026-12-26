@@ -1,4 +1,5 @@
 """Token counts, their chart and the model lists, with made-up logs in temporary folders."""
+import itertools
 import json
 import os
 import sqlite3
@@ -50,7 +51,7 @@ class Home(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name)
         for what in (patch.object(collectors, 'HOME', self.home),
-                     patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': '', 'CODEX_HOME': ''})):
+                     patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': '', 'CODEX_HOME': '', 'APPDATA': ''})):
             what.start()
             self.addCleanup(what.stop)
 
@@ -140,6 +141,41 @@ class Counts(Home):
         self.assertEqual(self.today('mistral'), (30, 20, 9))
         self.put('.vibe/logs/t/listing-summary.json', '{"entry": 3}')
         self.assertEqual(self.today('mistral'), (30, 20, 9))
+
+    def ledger(self, name, rows):
+        path = self.put(f'AppData/Roaming/{name}/pixel-office/office.sqlite', '')
+        db = sqlite3.connect(path)
+        db.execute('CREATE TABLE attempts(id TEXT PRIMARY KEY, mode TEXT, at INTEGER, ended INTEGER, pool TEXT, data TEXT)')
+        now = int(time.time() * 1000)
+        for key, pool, mode, ended, source in rows:
+            db.execute('INSERT INTO attempts VALUES(?,?,?,?,?,?)', (key, mode, now, now if ended else None, pool, json.dumps(
+                {'label': 'secret', 'meter': {'source': source, 'in': 50, 'cached': 20, 'out': 5}})))
+        db.commit()
+        db.close()
+        return path
+
+    def test_the_calls_orchestra_made(self):
+        rows = [('a', 'google', 'live', True, 'reported'), ('b', 'cursor', 'live', True, 'reported'),
+                ('c', 'claude', 'live', True, 'reported'), ('d', 'codex', 'live', True, 'reported'),
+                ('e', 'mistral', 'live', True, 'reported'),                 # only Antigravity and Cursor are read here
+                ('f', 'google', 'live', True, 'estimated'), ('g', 'google', 'demo', True, 'reported'),
+                ('h', 'google', 'live', False, 'reported'), ('i', 'other', 'live', True, 'reported')]
+        self.ledger('Test Orchestra', rows)
+        self.ledger('Pixel AI Orchestra', [*rows, ('j', 'google', 'live', True, 'reported')])     # copied, then used
+        self.put(self.LOG, claude('m1', 1, 1))
+        for _ in range(2):
+            self.store.read()
+            self.assertEqual(self.store.days[TODAY], {'antigravity': (60, 40, 10), 'cursor': (30, 20, 5),
+                                                      'claude': (11, 0, 1)})
+        self.assertNotIn(b'secret', self.store.path.read_bytes())
+
+    def test_a_ledger_that_cannot_be_read(self):
+        self.put(self.LOG, claude('m1', 1, 1))
+        path = self.put('AppData/Roaming/Test Orchestra/pixel-office/office.sqlite', 'not a database' * 100)
+        self.assertEqual(self.today(), (11, 0, 1))
+        path.unlink()
+        sqlite3.connect(path).close()                        # another version's: no such table
+        self.assertEqual(self.today(), (11, 0, 1))
 
     def test_no_logs_and_a_damaged_file(self):
         self.store.read()
@@ -262,14 +298,14 @@ class Chart(unittest.TestCase):
                 inks = [pair[0] for pair in colors.values()]
                 for kind in (None,) if cf == 'Grayscale' else (None, 'deutan', 'protan', 'tritan'):
                     seen = [eye._seen(c, kind) for c in inks]
-                    for x, y in ((0, 1), (1, 2), (0, 2)):
+                    for x, y in itertools.combinations(range(len(inks)), 2):
                         gap = sum((p - q) ** 2 for p, q in zip(seen[x], seen[y])) ** .5
                         self.assertGreaterEqual(gap, 8, (theme, cf, kind, inks[x], inks[y]))
 
     def test_parts_of_a_bar(self):
         days = {'2026-01-02': {'codex': (10, 20, 30), 'claude': (1, 2, 3)}}
         dates = [date(2026, 1, 1), date(2026, 1, 2)]
-        self.assertEqual(token_chart.parts(days, dates, 'all'), [(0, 0, 0), (4, 40, 0)])
+        self.assertEqual(token_chart.parts(days, dates, 'all'), [(0, 0, 0, 0, 0), (4, 40, 0, 0, 0)])
         self.assertEqual(token_chart.parts(days, dates, 'codex'), [(0, 0), (10, 30)])
 
     def test_totals(self):
