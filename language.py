@@ -221,14 +221,14 @@ TEXT = {
          "Che cosa mostrano le barre e le percentuali.\nUsato: quanto hai speso.\nResta: quanto rimane.\nI colori hanno lo stesso significato in entrambi.",
          "Co pokazują paski i procenty.\nZużyte: ile już zużyto.\nZostało: ile jeszcze zostało.\nKolory znaczą to samo w obu.",
          "O que as barras e as porcentagens mostram.\nUsado: quanto foi gasto.\nResta: quanto ainda há.\nAs cores têm o mesmo significado nos dois."),
-    "For colour-blind eyes: changes only the usage colours\n(plenty left / getting used / nearly gone) to ones you can tell apart.\nWeak green = deuteranopia, weak red = protanopia, weak blue = tritanopia.\nGrayscale: no colour at all.  High contrast: brighter text and colours.":
-        ("Renk körlüğü için: yalnızca kullanım renklerini\n(çok var / azalıyor / bitmek üzere) ayırt edebileceğin renklere çevirir.\nYeşil zayıf = döteranopi, kırmızı zayıf = protanopi, mavi zayıf = tritanopi.\nGri tonlar: hiç renk yok.  Güçlü kontrast: daha belirgin yazı ve renkler.",
-         "Bei Farbenblindheit: ändert nur die Farben der Nutzung\n(viel übrig / wird weniger / fast leer), damit du sie unterscheiden kannst.\nGrünschwäche = Deuteranopie, Rotschwäche = Protanopie, Blauschwäche = Tritanopie.\nGraustufen: ganz ohne Farbe.  Hoher Kontrast: kräftigere Schrift und Farben.",
-         "Para daltonismo: cambia solo los colores de uso\n(queda mucho / va bajando / casi agotado) por otros que se distinguen.\nVerde débil = deuteranopía, rojo débil = protanopía, azul débil = tritanopía.\nGrises: sin color.  Alto contraste: texto y colores más vivos.",
-         "Pour les daltoniens : change seulement les couleurs d’utilisation\n(il en reste beaucoup / ça baisse / presque fini) pour bien les distinguer.\nVert faible = deutéranopie, rouge faible = protanopie, bleu faible = tritanopie.\nGris : aucune couleur.  Contrasté : texte et couleurs plus vifs.",
-         "Per chi è daltonico: cambia solo i colori dell’uso\n(ne resta molto / sta calando / quasi finito) con altri che si distinguono.\nVerde debole = deuteranopia, rosso debole = protanopia, blu debole = tritanopia.\nGrigi: nessun colore.  Alto contrasto: testo e colori più vivi.",
-         "Dla daltonistów: zmienia tylko kolory zużycia\n(dużo zostało / ubywa / prawie koniec) na takie, które łatwo odróżnić.\nSłaby zielony = deuteranopia, słaby czerwony = protanopia, słaby niebieski = tritanopia.\nSzarości: bez kolorów.  Duży kontrast: wyraźniejszy tekst i kolory.",
-         "Para daltonismo: muda só as cores de uso\n(resta muito / está baixando / quase no fim) para outras fáceis de distinguir.\nVerde fraco = deuteranopia, vermelho fraco = protanopia, azul fraco = tritanopia.\nCinzas: sem cor.  Alto contraste: texto e cores mais fortes."),
+    "For colour-blind eyes: changes the colours of the limits\nand of the token chart to ones you can tell apart.\nWeak green = deuteranopia, weak red = protanopia, weak blue = tritanopia.\nGrayscale: no colour at all.  High contrast: brighter text and colours.":
+        ("Renk körlüğü için: limitlerin ve token grafiğinin\nrenklerini ayırt edebileceğin renklere çevirir.\nYeşil zayıf = döteranopi, kırmızı zayıf = protanopi, mavi zayıf = tritanopi.\nGri tonlar: hiç renk yok.  Güçlü kontrast: daha belirgin yazı ve renkler.",
+         "Bei Farbenblindheit: ändert die Farben der Limits\nund des Token-Diagramms, damit du sie unterscheiden kannst.\nGrünschwäche = Deuteranopie, Rotschwäche = Protanopie, Blauschwäche = Tritanopie.\nGraustufen: ganz ohne Farbe.  Hoher Kontrast: kräftigere Schrift und Farben.",
+         "Para daltonismo: cambia los colores de los límites\ny del gráfico de tokens por otros que se distinguen.\nVerde débil = deuteranopía, rojo débil = protanopía, azul débil = tritanopía.\nGrises: sin color.  Alto contraste: texto y colores más vivos.",
+         "Pour les daltoniens : change les couleurs des limites\net du graphique des tokens pour bien les distinguer.\nVert faible = deutéranopie, rouge faible = protanopie, bleu faible = tritanopie.\nGris : aucune couleur.  Contrasté : texte et couleurs plus vifs.",
+         "Per chi è daltonico: cambia i colori dei limiti\ne del grafico dei token con altri che si distinguono.\nVerde debole = deuteranopia, rosso debole = protanopia, blu debole = tritanopia.\nGrigi: nessun colore.  Alto contrasto: testo e colori più vivi.",
+         "Dla daltonistów: zmienia kolory limitów\ni wykresu tokenów na takie, które łatwo odróżnić.\nSłaby zielony = deuteranopia, słaby czerwony = protanopia, słaby niebieski = tritanopia.\nSzarości: bez kolorów.  Duży kontrast: wyraźniejszy tekst i kolory.",
+         "Para daltonismo: muda as cores dos limites\ne do gráfico de tokens para outras fáceis de distinguir.\nVerde fraco = deuteranopia, vermelho fraco = protanopia, azul fraco = tritanopia.\nCinzas: sem cor.  Alto contraste: texto e cores mais fortes."),
     "The language of ClaWus":
         ("ClaWus'un dili",
          "Die Sprache von ClaWus",
@@ -599,6 +599,13 @@ TEXT = {
          "{}: entrada {}, salida {}, de la caché {}", "{} : entrée {}, sortie {}, depuis le cache {}",
          "{}: input {}, output {}, dalla cache {}", "{}: wejście {}, wyjście {}, z pamięci podręcznej {}",
          "{}: entrada {}, saída {}, do cache {}"),
+    "Today":
+        ("Bugün", "Heute", "Hoy", "Aujourd’hui", "Oggi", "Dzisiaj", "Hoje"),
+    "Highest hour: {}, {} without cache":
+        ("En yoğun saat: {}, önbellek hariç {}", "Stärkste Stunde: {}, {} ohne Cache",
+         "Hora con más uso: {}, {} sin la caché", "Heure la plus chargée : {}, {} hors cache",
+         "Ora più intensa: {}, {} senza cache", "Najwyższe zużycie: {}, {} bez pamięci podręcznej",
+         "Hora de maior uso: {}, {} sem o cache"),
     "Highest day: {}, {} without cache":
         ("En yoğun gün: {}, önbellek hariç {}", "Stärkster Tag: {}, {} ohne Cache",
          "Día con más uso: {}, {} sin la caché", "Jour le plus chargé : {}, {} hors cache",
@@ -1030,14 +1037,14 @@ TEXT = {
          "Cursor disconnesso. Office controlla la CLI.",
          "Cursor wylogowany. Office sprawdza CLI.",
          "Cursor desconectado. O Office consulta a CLI."),
-    "Only limits and model names are shared.":
-        ("Yalnızca limitler ve model adları paylaşılır.",
-         "Geteilt werden nur Limits und Modellnamen.",
-         "Solo se comparten límites y nombres de modelos.",
-         "Seuls les limites et noms de modèles sont partagés.",
-         "Si condividono solo limiti e nomi dei modelli.",
-         "Udostępniane są tylko limity i nazwy modeli.",
-         "Só limites e nomes de modelos são compartilhados."),
+    "Only limits, models and token totals are shared.":
+        ("Yalnızca limitler, modeller ve token toplamları paylaşılır.",
+         "Geteilt werden nur Limits, Modelle und Token-Summen.",
+         "Solo se comparten límites, modelos y totales de tokens.",
+         "Seuls limites, modèles et totaux de tokens sont partagés.",
+         "Si condividono solo limiti, modelli e totali dei token.",
+         "Udostępniane są tylko limity, modele i sumy tokenów.",
+         "Só limites, modelos e totais de tokens são compartilhados."),
     "Cursor limits are in Cursor Usage.":
         ("Cursor limitleri Cursor'ın Usage sayfasında.",
          "Cursor-Limits stehen in Cursor unter Usage.",

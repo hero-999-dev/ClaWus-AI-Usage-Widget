@@ -2,6 +2,13 @@ Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop sho
 
 - The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity) and shows a card for each. **Add** brings in the others, by hand if need be.
 - Cursor: newer versions of Cursor lock their sign-in, so ClaWus cannot read the usage. The card says so, and you can enter the numbers by hand.
+- New in 2.15.0: **Today** in the token chart shows the tokens of the day hour by hour, over 24 hours.
+- New in 2.15.0: the token chart also counts the Claude and Codex calls that Pixel AI Orchestra makes. Orchestra in turn gets the token totals of this computer from ClaWus.
+- Fixed in 2.15.0: a colour filter now changes the token chart too, and the title, the switch and the plan names with the limits.
+- Fixed in 2.15.0: a limit without a row on the card, such as Antigravity's 5-hour limit for other companies' models, now also gives a message. When it is nearly used up, the card shows it.
+- Fixed in 2.15.0: the cards, the tray icon and the messages agree on which readings are too old. An old reading stays on the card in grey and counts nowhere. A service without a reading has a grey dot, not a green one.
+- Fixed in 2.15.0: the token count missed answers when a log was replaced by another one of the same size, or when a Codex log changed its format.
+- Faster in 2.15.0: **Token usage** and **Limits** switch at once. The window keeps its size, and the chart stays ready.
 - New in 2.14.0: the token chart also shows Antigravity and Cursor when you use them through Pixel AI Orchestra. Their use outside Orchestra is not counted, because they keep no counts on the computer.
 - New in 2.13.0: **Token usage** at the top shows the token chart in the place of the limits, not in a window of its own. **Limits** brings the cards back.
 - New in 2.13.0: the chart covers the last 7, 10, 15, 30, 60 or 90 days, or all time. For this the logs are read once more after the update, which can take a few minutes.

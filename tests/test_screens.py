@@ -113,6 +113,11 @@ class ScaleTests(_Layout):
         self.assertEqual(a._pop.winfo_x() + a._W, a._root.winfo_screenwidth())
 
 
+for _name in [n for n in dir(_Layout) if n.startswith('test')]:      # only the set-up is shared
+    setattr(ScaleTests, _name, None)
+del _Layout
+
+
 class TrayTests(unittest.TestCase):
     def test_a_lost_icon_is_added_once(self):
         from pystray._util import win32

@@ -35,7 +35,7 @@ def drop_snapshot():
         pass
 
 
-VERSION = '2.14.0'
+VERSION = '2.15.0'
 
 
 def _dbg(msg):
@@ -292,7 +292,7 @@ def claude_remote_usage(max_age=120):
                 scoped[0] if scoped else None)
     if pick:
         out['month'] = dict(pct=float(pick['percent']), reset=pick.get('resets_at'),
-                            pool=None, period='week', label=_model(pick)[:7])
+                            pool=None, period='week', label=_model(pick)[:7], scope=_model(pick).lower())
     out_scoped = []
     for lim in scoped:
         model_name = _model(lim).lower()
@@ -846,6 +846,11 @@ def _agy_cli_usage():
 _antigravity_cache = {'at': 0.0, 'ok': 0.0, 'data': None, 'access': None, 'access_exp': 0.0}
 
 
+def read_ago(age):
+    size, unit = next((s, u) for s, u in ((86400, 'd'), (3600, 'h'), (60, 'm')) if age >= (2 * s if s > 60 else 0))
+    return f'read {age / size:.0f}{unit} ago'
+
+
 def _last(cache, now, keep=3600):
     """The last good answer after a failed one, for `keep` seconds (None: always); its age is noted
     after ten minutes."""
@@ -854,9 +859,9 @@ def _last(cache, now, keep=3600):
         return None
     if age < 600:
         return data
-    size, unit = next((s, u) for s, u in ((86400, 'd'), (3600, 'h'), (60, 'm')) if age >= (2 * s if s > 60 else 0))
-    return {k: dict(v, note=f'read {age / size:.0f}{unit} ago') if k in office_bridge.PERIODS and v.get('pct') is not None
-            else v for k, v in data.items()}
+    return {'fetched': now - age,
+            **{k: dict(v, note=read_ago(age)) if k in office_bridge.PERIODS and v.get('pct') is not None
+               else v for k, v in data.items()}}
 
 
 AG_CLIENT_ID = ('1071006060591-tmhssin2h21lcre235vtolojh4g403ep'

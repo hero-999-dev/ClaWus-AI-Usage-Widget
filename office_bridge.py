@@ -1,4 +1,5 @@
-"""ClaWus -> Pixel Office. Only allow-listed utilization and reset metadata crosses this boundary.
+"""ClaWus -> Pixel Office. Only allow-listed utilization, reset times, model names
+and token totals per day cross this boundary.
 
 Reading normally does not contact a service, scan prompts, issue model calls, or change settings.
 The tray publishes after scans. Older trays are supported through Claude's usage snapshot and the
@@ -89,6 +90,33 @@ def model_names(value, now):
     return {'at': at, 'from': value['from'], 'ids': list(dict.fromkeys(ids))[:200]}
 
 
+def token_days(value, now, off=()):
+    """{'at', 'since', 'days': {date: {provider: [input, cache, output]}}, 'before': {provider: [...]}}: numbers only."""
+    def counts(rows):
+        found = {}
+        for name in SOURCES:
+            three = rows.get(name) if isinstance(rows, dict) and name not in off else None
+            if (isinstance(three, (list, tuple)) and len(three) == 3 and any(three) and
+                    all(type(n) is int and 0 <= n < 10**13 for n in three)):
+                found[name] = list(three)
+        return found
+
+    def day(text):
+        try:
+            return isinstance(text, str) and datetime.strptime(text, '%Y-%m-%d').strftime('%Y-%m-%d') == text
+        except ValueError:
+            return False
+
+    if not isinstance(value, dict) or not isinstance(value.get('days'), dict) or not day(value.get('since')):
+        return None
+    at = stamp(value.get('at'))
+    if not at or not now - MAX_AGE <= at <= now + 120_000:
+        return None
+    dates = sorted((d for d in value['days'] if day(d) and d >= value['since']), reverse=True)[:400]
+    days = {d: rows for d in reversed(dates) if (rows := counts(value['days'][d]))}
+    return {'at': at, 'since': value['since'], 'days': days, 'before': counts(value.get('before'))}
+
+
 def sanitize(snapshot, now=None):
     """Validate older files as if supplied by an outside integration."""
     now = now or int(time.time() * 1000)
@@ -133,6 +161,11 @@ def sanitize(snapshot, now=None):
         models = model_names(group.get('models'), now)
         if models and state not in ('disabled', 'signed_out'):
             result['providers'][name]['models'] = models
+    # Cursor's and Antigravity's counts come from Orchestra itself, so switching their card off hides nothing from it.
+    tokens = token_days(snapshot.get('tokens'), now, [k for k, v in result['providers'].items()
+                                                      if v['status'] == 'disabled' and k not in ('cursor', 'google')])
+    if tokens:
+        result['tokens'] = tokens
     return result
 
 
@@ -220,8 +253,10 @@ def apply_manual(snapshot, settings, tz=0):
 
 def merge(previous, current, now=None):
     """Keep good observations on transient errors without ever renewing their timestamps."""
-    result = sanitize(previous, now)
-    for k, item in sanitize(current, now)['providers'].items():
+    result, current = sanitize(previous, now), sanitize(current, now)
+    if 'tokens' in current:                                 # limits come more often than token totals
+        result['tokens'] = current['tokens']
+    for k, item in current['providers'].items():
         old = result['providers'].get(k)
         if old and 'models' in old and item['status'] not in ('disabled', 'signed_out'):
             item.setdefault('models', old['models'])        # limits come more often than lists of models
@@ -308,6 +343,19 @@ def publish_models(models, filename=None):
                                          for k, v in before['providers'].items()}}
         after = sanitize(after)
         if after['providers'] != before['providers']:
+            atomic_json(path, after)
+        return after
+
+
+def publish_tokens(tokens, filename=None):
+    """Put the token totals (see token_days) into the published file. The rest of it stays as it is."""
+    path = filename or target()
+    if not tokens or not path.is_file():
+        return None
+    with _write_lock(path):
+        before = sanitize(read_json(path))
+        after = sanitize({**before, 'tokens': tokens})
+        if after.get('tokens') != before.get('tokens'):
             atomic_json(path, after)
         return after
 

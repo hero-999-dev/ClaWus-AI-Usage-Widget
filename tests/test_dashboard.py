@@ -148,6 +148,12 @@ class WidgetLayout(unittest.TestCase):
         a._mk_colors()
         a._mk_popup_window()
         self.addCleanup(a._pop.destroy)
+        # What still waits belongs to the window that closes now, and an error in a callback fails the test.
+        self.addCleanup(lambda: [self.root.tk.call('after', 'cancel', job) for job in self.root.tk.splitlist(
+            self.root.tk.call('after', 'info'))])
+        errors = []
+        self.root.report_callback_exception = lambda kind, exc, _trace: errors.append(f'{kind.__name__}: {exc}')
+        self.addCleanup(lambda: self.assertEqual(errors, []))
         a._build_content()
 
     def test_five_host_cards_and_summary_fit_both_styles(self):
@@ -169,6 +175,73 @@ class WidgetLayout(unittest.TestCase):
             cv = a._office.canvas = widget.tk.Canvas(a._pop)
             a._office._fill_table()
             self.assertEqual(sum(cv.type(i) == 'text' for i in cv.find_all()), 6*8)
+
+    @staticmethod
+    def antigravity(external, gemini=20, week=40):
+        def bucket(scope, period, used):
+            at = datetime.now(timezone.utc) + timedelta(hours=2 if period == '5h' else 72)
+            return {'id': f'{scope}-{period}', 'window': period, 'remaining_fraction': 1 - used / 100,
+                    'reset_time': at.isoformat()}
+        return {'antigravity_remote': widget.collectors.agy_buckets({'command': {'data': {'groups': [{'buckets': [
+            bucket('gemini', '5h', gemini), bucket('gemini', 'weekly', 30),
+            bucket('3p', 'weekly', week), bucket('3p', '5h', external)]}]}}})}
+
+    def read(self, raw, measured=None):
+        """One reading of the services in `raw`; the messages it gave."""
+        with patch.object(widget, 'save_cfg'), patch.object(self.app, '_notify') as notify, \
+                patch.object(widget.collectors, 'measured_at', return_value=measured or {}):
+            self.app._apply_events(raw)
+        return [call.args[0] for call in notify.call_args_list]
+
+    def shown(self, key):
+        card = self.app._cards[key]
+        return [(row['lab']['text'], row['pct']['text']) for row in (card['rows'][w] for w, _ in card['shown'])]
+
+    def test_a_limit_without_a_row_is_told_and_shown_when_it_gets_close(self):
+        a = self.app
+        a.S['told'] = {}
+        self.assertEqual(self.read(self.antigravity(96)), [])           # the first reading is silent
+        a.S['told'] = {}
+        self.assertEqual(self.read(self.antigravity(60)), [])
+        self.assertEqual(self.shown('antigravity')[2], ('3P week', '40%'))
+        self.assertEqual(self.read(self.antigravity(79)), [])
+        told = self.read(self.antigravity(96))
+        self.assertEqual(len(told), 1)
+        self.assertIn('Antigravity 3P 5h: 96% used', told[0])
+        self.assertEqual(self.shown('antigravity')[2], ('3P 5h', '96%'))
+        self.assertEqual(a._cards['antigravity']['dot'].cget('bg'), a.dc('avoid'))
+        self.assertEqual(self.read(self.antigravity(96)), [])
+        told = self.read(self.antigravity(2))                           # the row changes back: one message, no false one
+        self.assertEqual(len(told), 1)
+        self.assertIn('3P 5h: available again', told[0])
+        self.assertEqual(self.shown('antigravity')[2], ('3P week', '40%'))
+        told = self.read(self.antigravity(90, week=99))
+        self.assertEqual(self.shown('antigravity')[2], ('3P week', '99%'))
+        self.assertEqual(len(told[0].splitlines()), 2)                  # both limits, each by its name
+
+    def test_an_old_reading_is_shown_but_counts_nowhere(self):
+        a, now = self.app, widget.unow()
+        a.S['told'] = {'claude': {'h5': 0}, 'codex': {'week': 0}}
+        reset = (now + timedelta(hours=2)).isoformat() + 'Z'
+        old = {'claude': time.time() - 7200}
+        self.assertEqual(self.read({'claude_remote': {'h5': {'pct': 96, 'reset': reset}}}, old), [])
+        self.assertEqual(self.shown('claude')[0], ('5h', '96%'))
+        card = a._cards['claude']
+        self.assertIn('read 2h ago', card['rows']['h5']['info'].cget('text'))
+        self.assertEqual(card['rows']['h5']['pct'].cget('fg'), a._C['muted'])
+        self.assertEqual((card['dot'].cget('bg'), a._pcts('claude')), (widget.NO_READING, []))
+        self.read({'claude_remote': {'h5': {'pct': 96, 'reset': reset}}}, {'claude': time.time()})
+        self.assertEqual((card['dot'].cget('bg'), a._pcts('claude')), (a.dc('avoid'), [96]))
+        # A weekly limit moves slowly: two hours count, a day does not.
+        for hours, counted in ((2, [87]), (24, [])):
+            self.read({'codex_rl': {'fetched': now - timedelta(hours=hours), 'week': {'pct': 87, 'reset': (
+                now + timedelta(hours=72)).isoformat() + 'Z'}}})
+            self.assertEqual(self.shown('codex')[0], ('Weekly', '87%'))
+            self.assertEqual(a._pcts('codex'), counted)
+
+    def test_a_service_without_a_reading_is_grey_not_green(self):
+        self.read({'cursor_remote': {'managed_login': True}})
+        self.assertEqual(self.app._cards['cursor']['dot'].cget('bg'), widget.NO_READING)
 
     def test_the_token_chart(self):
         a = self.app
@@ -225,6 +298,19 @@ class WidgetLayout(unittest.TestCase):
                 store.version += 1
                 win._watch()
                 self.assertFalse(win.keys['cursor'].winfo_manager())
+                hour = datetime.now().replace(minute=0, second=0, microsecond=0)
+                store.hours = {hour.isoformat(): {'claude': (3, 5, 4)}, (hour - timedelta(days=1)).isoformat(): {'claude': (99, 9, 9)}}
+                win.service.set('all')
+                win.span.set('1')
+                self.assertEqual((len(win.rows), win._index(), sum(map(sum, win.rows))), (24, hour.hour, 12))
+                self.assertIn(f'{hour:%H:%M} – ', win.note.cget('text'))
+                self.assertIn('7', win.peak.cget('text'))
+                texts = [win.canvas.itemcget(i, 'text') for i in win.canvas.find_all() if win.canvas.type(i) == 'text']
+                self.assertIn('00:00', texts)
+                win._pick(23)
+                self.assertIn('23:00 – 00:00', win.note.cget('text'))
+                win.span.set('30')
+                self.assertEqual(win._index(), 29)
                 win.service.set('codex')
                 win.service.set('mistral')
                 texts = [win.canvas.itemcget(i, 'text') for i in win.canvas.find_all()]
@@ -235,12 +321,26 @@ class WidgetLayout(unittest.TestCase):
                 self.assertIn(widget.tr('Token usage'), a._tokens_btn.cget('text'))
                 a._open_tokens()                                                  # the choice is remembered
                 self.assertEqual((a._tokens.service.get(), a._tokens.span.get()), ('mistral', '30'))
-                for change in (a._recolor, a._reword):                            # drawn again, still there
-                    old = a._tokens
-                    change()
-                    self.assertIsNot(a._tokens, old)
-                    self.assertFalse(old.frame)
-                    self.assertTrue(a._tokens.frame.winfo_exists())
+                win = a._tokens
+                a.S['cf'] = 'Weak red'                                            # recoloured in place
+                a._recolor()
+                self.assertIs(a._tokens, win)
+                now = widget.chart_colors(a._C, 'Weak red')
+                self.assertEqual([m.cget('bg') for m in win.marks.values()], [c[0] for c in now.values()])
+                a._reword()                                                       # built again
+                self.assertIsNot(a._tokens, win)
+                self.assertFalse(win.frame)
+                win = a._tokens
+                a._close_tokens()
+                self.assertFalse(win.frame.winfo_manager())                       # hidden, but kept
+                self.assertIsNone(win._job)
+                height = a._H
+                a.S['cf'] = 'Off'
+                a._recolor()
+                a._open_tokens()
+                self.assertIs(a._tokens, win)
+                self.assertEqual(a._H, height)                                    # the popup keeps its size
+                self.assertEqual(win.marks['claude'].cget('bg'), widget.chart_colors(a._C, 'Off')['claude'][0])
                 a._close_tokens()
                 a._token_view = ('all', '7')
 
@@ -744,7 +844,7 @@ class WidgetLayout(unittest.TestCase):
         a = self.app
         self.addCleanup(widget.language.use, widget.language.current)
         a.S['services']['cursor']['enabled'] = False       # four cards: the panel has a row of its own
-        notes = ('Only limits and model names are shared.', 'Cursor limits are in Cursor Usage.',
+        notes = ('Only limits, models and token totals are shared.', 'Cursor limits are in Cursor Usage.',
                  'Cursor signed out. Office checks the CLI.')
         for style in widget.STYLES:
             a.S['style'] = style

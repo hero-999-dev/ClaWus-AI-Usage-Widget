@@ -2,8 +2,9 @@
 
 Claude Code, Codex and Mistral Vibe write the counts of every answer into their logs. Those logs can
 take gigabytes, so each file is read once and later only from where the last reading stopped. The
-counts stay when a tool deletes its old logs. Antigravity and Cursor keep no counts themselves: theirs
-come from Pixel AI Orchestra's records of the calls it made. What is
+counts stay when a tool deletes its old logs. Antigravity and Cursor keep no counts themselves, and
+Pixel AI Orchestra runs Claude Code and Codex without a session log: those counts come from Orchestra's
+records of the calls it made. Orchestra in turn gets the totals of every service (share). What is
 kept (clawus-tokens.db beside the program): a hash per answer, its time and three numbers. No text, no
 project names, no paths. Nothing is estimated: a tool without counts in its logs is left out.
 
@@ -17,14 +18,18 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import timezone
+from datetime import date, timedelta, timezone
 from pathlib import Path
 
 import collectors
+import office_bridge
 
 SERVICES = ('claude', 'codex', 'mistral', 'antigravity', 'cursor')
-# Orchestra's name for a service: ours. Only the services without counts of their own are read there.
-ORCHESTRA = {'google': 'antigravity', 'cursor': 'cursor'}
+# Orchestra's name for a service: ours. Mistral is not read there: Vibe logs Orchestra's calls like any other,
+# so they would count twice. The others leave no log of them.
+ORCHESTRA = {'google': 'antigravity', 'cursor': 'cursor', 'claude': 'claude', 'codex': 'codex'}
+SHARE_DAYS = 370                    # days that Orchestra gets one by one; the older ones as one sum
+COUNT_EVERY = 600                   # seconds between counts for Orchestra
 SINCE = 1_672_531_200               # 2023: none of the tools is older, an earlier time is a wrong clock
 _FORMAT = 1                         # 0 kept only the last 32 days
 _COMMIT_EVERY = 1.0
@@ -37,6 +42,11 @@ def db_path():
 
 def _hash(text):
     return int.from_bytes(hashlib.blake2b(text.encode('utf-8', 'replace'), digest_size=8).digest(), 'big', signed=True)
+
+
+def _epoch(at):
+    """Seconds since 1970. collectors._parse_ts gives UTC without saying so."""
+    return at.replace(tzinfo=timezone.utc).timestamp() if hasattr(at, 'timestamp') else at
 
 
 def _count(value):
@@ -120,9 +130,12 @@ class Store:
     def __init__(self, path=None):
         self.path = path
         self.days = {}              # {'2026-12-25': {'claude': (input, cache, output)}}
-        self.version = 0            # goes up with every new `days`
+        self.hours = {}             # the same for today, {'2026-12-25T14:00:00': ...}
+        self.version = 0            # goes up with every new `days` or `hours`
         self.progress = None        # 0..1 while counting
         self.failed = False
+        self.asked = None           # when share() last had it count
+        self.whole = None           # (when, days) of the last count that read everything
         self._lock = threading.Lock()
 
     def start(self):
@@ -148,6 +161,8 @@ class Store:
                 break
             self._look(path)
             self.failed = code != 0
+            if not self.failed:
+                self.whole = time.time(), self.days
         except OSError as exc:
             self.failed = True
             collectors._dbg(f'tokens failed: {type(exc).__name__}')
@@ -161,17 +176,46 @@ class Store:
         try:
             db = sqlite3.connect(path, timeout=.2)
             try:
-                found = db.execute('SELECT progress, days FROM result').fetchone()
+                found = db.execute('SELECT * FROM result').fetchone()      # an older file has no hours
             finally:
                 db.close()
             if found:
-                self.progress = found[0]
-                days = {day: {k: tuple(v) for k, v in rows.items()} for day, rows in json.loads(found[1]).items()}
-                if days != self.days:
-                    self.days = days
+                self.progress = found[1]
+                days, hours = ({at: {k: tuple(v) for k, v in rows.items()} for at, rows in json.loads(text or '{}').items()}
+                               for text in (*found[2:4], '')[:2])
+                if (days, hours) != (self.days, self.hours):
+                    self.days, self.hours = days, hours
                     self.version += 1
         except (sqlite3.Error, ValueError):             # being written, new or damaged: work() sees to it
             pass
+
+
+def summary(days, today=None):
+    """The counts as Orchestra gets them: a day each for the last year, one sum for what is older."""
+    names = {ours: theirs for theirs, ours in ORCHESTRA.items()}
+    since = ((today or date.today()) - timedelta(days=SHARE_DAYS - 1)).isoformat()
+    recent, before = {}, {}
+    for day, rows in days.items():
+        for service, counts in rows.items():
+            name = names.get(service, service)
+            if day >= since:
+                recent.setdefault(day, {})[name] = list(counts)
+            else:
+                before[name] = [a + b for a, b in zip(before.get(name, (0, 0, 0)), counts)]
+    return {'since': since, 'days': recent, 'before': before}
+
+
+def share(store, filename=None):
+    """Pass the totals on to Pixel AI Orchestra when it is on this computer, and count again now and then for it."""
+    if not any(path.is_file() for path in _ledgers()):
+        return None
+    if time.time() - (store.asked or 0) >= COUNT_EVERY:
+        store.asked = time.time()
+        store.start()                                # its result goes out with the next scan
+    if not store.whole:
+        return None
+    at, days = store.whole
+    return office_bridge.publish_tokens({'at': int(at * 1000), **summary(days)}, filename)
 
 
 def work(path, parent=None):
@@ -202,7 +246,7 @@ def work(path, parent=None):
 class Counter:
     def __init__(self, path):
         self.path = path
-        self.days = {}
+        self.days, self.hours = {}, {}
         self.progress = 0
 
     def read(self):
@@ -213,10 +257,14 @@ class Counter:
                 'CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, read INTEGER, changed INTEGER, records INTEGER);'
                 'CREATE TABLE IF NOT EXISTS answers(id INTEGER PRIMARY KEY, at INTEGER, service TEXT, input INTEGER,'
                 ' cache INTEGER, output INTEGER, file INTEGER);'
-                'CREATE TABLE IF NOT EXISTS result(id INTEGER PRIMARY KEY, progress REAL, days TEXT);')
+                'CREATE TABLE IF NOT EXISTS result(id INTEGER PRIMARY KEY, progress REAL, days TEXT, hours TEXT);')
             if db.execute('PRAGMA user_version').fetchone()[0] != _FORMAT:
                 db.execute('DELETE FROM files')          # read every log once more for its older answers
                 db.execute(f'PRAGMA user_version={_FORMAT}')
+            if 'tail' not in [c[1] for c in db.execute('PRAGMA table_info(files)')]:
+                db.execute('ALTER TABLE files ADD COLUMN tail INTEGER')
+            if 'hours' not in [c[1] for c in db.execute('PRAGMA table_info(result)')]:
+                db.execute('ALTER TABLE result ADD COLUMN hours TEXT')
             known = {row[0]: row[1:] for row in db.execute('SELECT * FROM files')}
             self._orchestra(db, since)
             if db.execute('SELECT 1 FROM answers LIMIT 1').fetchone():
@@ -230,7 +278,9 @@ class Counter:
             done, shown = 0, time.monotonic()
             for service, path, size, changed, old in todo:
                 start = old[0] if old and size >= old[0] else 0
-                state = dict(id=_hash(str(path)), records=bool(old and old[2] and start))
+                if start and service != 'mistral' and old[3] is not None and old[3] != self._tail(path, start):
+                    start = 0                        # another log under the same name
+                state = dict(id=_hash(str(path)), path=None if service == 'mistral' else path, records=bool(old and old[2] and start))
                 try:
                     if service == 'mistral':
                         end = self._session(db, path, size, since)
@@ -252,18 +302,32 @@ class Counter:
             db.close()
 
     @staticmethod
-    def _save(db, state, end, changed):
+    def _tail(path, end):
+        """A fingerprint of the last part that was read, to tell a longer log from another one."""
+        try:
+            with open(path, 'rb') as f:
+                f.seek(max(0, end - 300))
+                return int.from_bytes(hashlib.blake2b(f.read(min(end, 300)), digest_size=8).digest(), 'big', signed=True)
+        except OSError:
+            return None
+
+    def _save(self, db, state, end, changed):
         changed = changed or int(time.time() * 1e9)
-        db.execute('INSERT OR REPLACE INTO files VALUES(?,?,?,?)', (state['id'], end, changed, state['records']))
+        db.execute('INSERT OR REPLACE INTO files(id, read, changed, records, tail) VALUES(?,?,?,?,?)', (
+            state['id'], end, changed, state['records'], self._tail(state['path'], end) if state['path'] else None))
 
     def _publish(self, db):
-        days = {}
-        for day, service, *counts in db.execute(
-                "SELECT date(at, 'unixepoch', 'localtime'), service, sum(input), sum(cache), sum(output)"
-                ' FROM answers GROUP BY 1, 2'):
-            days.setdefault(day, {})[service] = tuple(counts)
-        self.days = days
-        db.execute('INSERT OR REPLACE INTO result VALUES(1,?,?)', (self.progress, json.dumps(days)))
+        def sums(name, where=''):
+            found = {}
+            for at, service, *counts in db.execute(
+                    f"SELECT strftime('{name}', at, 'unixepoch', 'localtime'), service, sum(input), sum(cache), sum(output)"
+                    f' FROM answers {where} GROUP BY 1, 2'):
+                found.setdefault(at, {})[service] = tuple(counts)
+            return found
+        self.days = sums('%Y-%m-%d')
+        self.hours = sums('%Y-%m-%dT%H:00:00', "WHERE date(at, 'unixepoch', 'localtime') = date('now', 'localtime')")
+        db.execute('INSERT OR REPLACE INTO result(id, progress, days, hours) VALUES(1,?,?,?)',
+                   (self.progress, json.dumps(self.days), json.dumps(self.hours)))
         db.commit()
 
     @staticmethod
@@ -271,8 +335,7 @@ class Counter:
         key, at, *counts = answer
         if at is None or not any(counts):
             return
-        if hasattr(at, 'timestamp'):                 # _parse_ts gives UTC without saying so
-            at = at.replace(tzinfo=timezone.utc).timestamp()
+        at = _epoch(at)
         if at < since:
             return
         # an answer is logged several times while it grows, and again in a resumed session: it counts once
@@ -317,8 +380,10 @@ class Counter:
             return
         before = state['records']
         answer = parse(d, state)
-        if state['records'] and not before:          # better counts for this file from here on
-            db.execute('DELETE FROM answers WHERE file=? AND service=?', (state['id'], service))
+        if answer and state['records'] and not before and answer[1] is not None:
+            # Records from here on. Only the event of this same answer goes; earlier answers have no record.
+            db.execute('DELETE FROM answers WHERE file=? AND service=? AND input=? AND cache=? AND output=?'
+                       ' AND abs(at-?)<=60', (state['id'], service, *answer[2:], int(_epoch(answer[1]))))
         if answer:
             self._add(db, service, answer, state['id'], since)
 

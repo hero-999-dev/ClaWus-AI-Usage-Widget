@@ -99,12 +99,51 @@ class Counts(Home):
         os.utime(path, (time.time() + 2,) * 2)
         self.assertEqual(self.today(), (33, 0, 3))
 
+    def test_another_log_under_the_same_name_is_read(self):
+        for n, name in enumerate(('m1', 'm2')):                         # the same size to the byte
+            os.utime(self.put(self.LOG, claude(name, 10, 5)), (time.time() + n,) * 2)
+            self.today()
+        self.assertEqual(self.today(), (40, 0, 10))
+        path = self.put(self.LOG, claude('m2', 10, 5) + claude('m3', 10, 5))        # and a longer log only goes on
+        os.utime(path, (time.time() + 5,) * 2)
+        self.assertEqual(self.today(), (60, 0, 15))
+
+    def test_codex_records_do_not_drop_earlier_answers(self):
+        path = '.codex/sessions/a.jsonl'
+        old = event(100, 90, 40, 10)
+        self.put(path, old)
+        self.assertEqual(self.today('codex'), (50, 40, 10))
+        os.utime(self.put(path, old + record('r2', 10, 0, 10)), (time.time() + 2,) * 2)
+        self.assertEqual(self.today('codex'), (60, 40, 20))
+
     def test_days_are_those_of_this_computer(self):
         here = datetime.now().astimezone().replace(hour=0, minute=5, second=0, microsecond=0) - timedelta(days=2)
         self.put(self.LOG, claude('m1', 1, 1, at=here.astimezone(timezone.utc))
                  + claude('m2', 1, 1, at=(here - timedelta(minutes=10)).astimezone(timezone.utc)))
         self.store.read()
         self.assertEqual(sorted(self.store.days), [(here.date() - timedelta(days=n)).isoformat() for n in (1, 0)])
+
+    def test_today_is_also_counted_per_hour(self):
+        midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        at = lambda minutes: (midnight + timedelta(minutes=minutes)).astimezone(timezone.utc)
+        self.put(self.LOG, claude('m1', 1, 1, at=at(5)) + claude('m2', 2, 2, at=at(59)) + claude('m3', 3, 3, at=at(60))
+                 + claude('m4', 4, 4, at=at(-1)))
+        self.store.read()
+        self.assertEqual(self.store.hours, {TODAY + 'T00:00:00': {'claude': (23, 0, 3)}, TODAY + 'T01:00:00': {'claude': (13, 0, 3)}})
+        shown = token_usage.Store()
+        shown._look(self.store.path)
+        self.assertEqual((shown.days, shown.hours), (self.store.days, self.store.hours))
+        db = sqlite3.connect(self.store.path)                    # as an older version left it
+        db.executescript('CREATE TABLE r AS SELECT id, progress, days FROM result; DROP TABLE result;'
+                         'CREATE TABLE result(id INTEGER PRIMARY KEY, progress REAL, days TEXT);'
+                         'INSERT INTO result SELECT * FROM r; DROP TABLE r;')
+        db.close()
+        old = token_usage.Store()
+        old._look(self.store.path)
+        self.assertEqual((old.days, old.hours), (self.store.days, {}))
+        hours = self.store.hours
+        self.store.read()
+        self.assertEqual(self.store.hours, hours)
 
     def test_old_answers_count_and_an_older_database_is_read_again(self):
         old = NOW - timedelta(days=200)
@@ -157,7 +196,7 @@ class Counts(Home):
     def test_the_calls_orchestra_made(self):
         rows = [('a', 'google', 'live', True, 'reported'), ('b', 'cursor', 'live', True, 'reported'),
                 ('c', 'claude', 'live', True, 'reported'), ('d', 'codex', 'live', True, 'reported'),
-                ('e', 'mistral', 'live', True, 'reported'),                 # only Antigravity and Cursor are read here
+                ('e', 'mistral', 'live', True, 'reported'),                 # Vibe logs these itself
                 ('f', 'google', 'live', True, 'estimated'), ('g', 'google', 'demo', True, 'reported'),
                 ('h', 'google', 'live', False, 'reported'), ('i', 'other', 'live', True, 'reported')]
         self.ledger('Test Orchestra', rows)
@@ -166,8 +205,54 @@ class Counts(Home):
         for _ in range(2):
             self.store.read()
             self.assertEqual(self.store.days[TODAY], {'antigravity': (60, 40, 10), 'cursor': (30, 20, 5),
-                                                      'claude': (11, 0, 1)})
+                                                      'claude': (41, 20, 6), 'codex': (30, 20, 5)})
         self.assertNotIn(b'secret', self.store.path.read_bytes())
+
+    def test_orchestra_gets_the_totals_of_every_service(self):
+        out = self.home / 'office.json'
+        now = int(time.time() * 1000)
+        bridge.publish({'schema': 1, 'providers': {k: {'status': 'missing', 'windows': []} for k in bridge.SOURCES}}, out)
+        store = token_usage.Store(self.home / 'x.db')
+        started = []
+        store.start = lambda: started.append(1)
+        old = (date.today() - timedelta(days=token_usage.SHARE_DAYS)).isoformat()
+        last = (date.today() - timedelta(days=token_usage.SHARE_DAYS - 1)).isoformat()
+        store.whole = time.time(), {TODAY: {'antigravity': (1, 2, 3), 'claude': (4, 5, 6)}, last: {'codex': (1, 1, 1)},
+                                    old: {'codex': (7, 0, 1)}, '2024-01-01': {'codex': (1, 0, 1)}}
+        self.assertIsNone(token_usage.share(store, out))             # no Orchestra here: no counting for it
+        self.assertEqual(started, [])
+        self.ledger('Pixel AI Orchestra', [])
+        for _ in range(2):
+            token_usage.share(store, out)
+        self.assertEqual(started, [1])                               # not again with every scan
+        store.asked -= token_usage.COUNT_EVERY
+        token_usage.share(store, out)
+        self.assertEqual(started, [1, 1])
+        tokens = bridge.read_json(out)['tokens']
+        self.assertEqual(tokens['days'], {last: {'codex': [1, 1, 1]}, TODAY: {'claude': [4, 5, 6], 'google': [1, 2, 3]}})
+        self.assertEqual((tokens['before'], tokens['since']), ({'codex': [8, 0, 2]}, last))
+        bridge.publish({'schema': 1, 'providers': {'claude': {'status': 'disabled', 'windows': []}}}, out)
+        self.assertEqual(bridge.read_json(out)['tokens']['days'][TODAY], {'google': [1, 2, 3]})   # limits keep the rest
+        self.assertLessEqual(abs(tokens['at'] - now), 60_000)
+
+    def test_only_token_numbers_cross_the_bridge(self):
+        now = int(time.time() * 1000)
+        good = {'at': now, 'since': '2026-01-01', 'days': {'2026-01-02': {'claude': [1, 2, 3]}}, 'before': {}}
+        self.assertEqual(bridge.token_days(good, now), good)
+        messy = {**good, 'title': 'secret', 'days': {'2026-01-02': {'claude': [1, 2, 3], 'other': [1, 1, 1], 'codex': [1, 2],
+                 'mistral': [True, 1, 1], 'cursor': [-1, 1, 1], 'google': ['1', 1, 1]}, '2025-12-31': {'claude': [1, 1, 1]},
+                 '2026-1-3': {'claude': [1, 1, 1]}, 'secret': {'claude': [1, 1, 1]}, '2026-01-04': {'claude': [0, 0, 0]}}}
+        self.assertEqual(bridge.token_days(messy, now), good)
+        for wrong in (None, [], {**good, 'days': []}, {**good, 'since': 'x'}, {**good, 'at': now + 10**7}, {**good, 'at': 5}):
+            self.assertIsNone(bridge.token_days(wrong, now))
+        everyone = {k: [1, 2, 3] for k in bridge.SOURCES}            # these two are counted from Orchestra's own calls
+        self.assertEqual(set(bridge.token_days({**good, 'before': everyone}, now, ('claude', 'codex', 'mistral'))['before']),
+                         {'cursor', 'google'})
+        full = {**good, 'since': '2025-01-01', 'days': {(date(2025, 1, 1) + timedelta(days=n)).isoformat():
+                {k: [10**9 + 7] * 3 for k in bridge.SOURCES} for n in range(500)}}
+        kept = bridge.token_days(full, now)
+        self.assertEqual((len(kept['days']), max(kept['days'])), (400, max(full['days'])))
+        self.assertLess(len(json.dumps(kept)), 200 * 1024)           # the file may have 256 KB
 
     def test_a_ledger_that_cannot_be_read(self):
         self.put(self.LOG, claude('m1', 1, 1))
@@ -296,11 +381,22 @@ class Chart(unittest.TestCase):
                         self.assertGreaterEqual(widget.contrast(x, y), 1.7, (theme, cf))
                     self.assertGreaterEqual(widget.contrast(a, C['card']), 2.6, (theme, cf))
                 inks = [pair[0] for pair in colors.values()]
-                for kind in (None,) if cf == 'Grayscale' else (None, 'deutan', 'protan', 'tritan'):
+                weak = {'Weak green': 'deutan', 'Weak red': 'protan', 'Weak blue': 'tritan'}
+                kinds, least = (((None,), 8) if cf == 'Grayscale' else ((None, weak[cf]), 16) if cf in weak else
+                                ((None, 'deutan', 'protan', 'tritan'), 16 if cf == 'High contrast' else 8))
+                for kind in kinds:
                     seen = [eye._seen(c, kind) for c in inks]
                     for x, y in itertools.combinations(range(len(inks)), 2):
                         gap = sum((p - q) ** 2 for p, q in zip(seen[x], seen[y])) ** .5
-                        self.assertGreaterEqual(gap, 8, (theme, cf, kind, inks[x], inks[y]))
+                        self.assertGreaterEqual(gap, least, (theme, cf, kind, inks[x], inks[y]))
+
+    def test_every_filter_shows_in_the_chart(self):
+        for theme in widget.THEMES:
+            looks = {cf: tuple(widget.chart_colors(widget.theme_colors(theme, cf), cf).values()) for cf in widget.FILTERS}
+            self.assertEqual(len(set(looks.values())), len(looks), theme)
+            for cf in widget.FILTERS:
+                if cf != 'Off':
+                    self.assertGreaterEqual(sum(a != b for a, b in zip(looks[cf], looks['Off'])), 4, (theme, cf))
 
     def test_parts_of_a_bar(self):
         days = {'2026-01-02': {'codex': (10, 20, 30), 'claude': (1, 2, 3)}}

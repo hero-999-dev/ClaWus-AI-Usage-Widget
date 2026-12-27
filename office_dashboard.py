@@ -18,6 +18,12 @@ SCOPES = {'all': 'Shared', 'external': 'Third-party', 'gemini': 'Gemini',
 SOURCES = {'manual': 'Manual', 'service': 'Provider', 'snapshot': 'Local', 'header': 'Headers'}
 
 
+def is_fresh(period, observed, reset, now):
+    """One rule for the cards, the tray icon, the messages and Orchestra: how old a reading may be, and that its
+    limit has not started again since. Times in milliseconds."""
+    return now - observed < AGE_HOURS[period] * 3_600_000 and not (reset and reset <= now)
+
+
 def amount(value, left=False):
     """The currency in provider metadata is authoritative, including for tiny nonzero amounts.
     left: the money that remains instead of the money spent."""
@@ -77,7 +83,7 @@ def summary(snapshot, *, now=None, tz=0):
             reset, observed = w['reset'], w['observed']
             latest = max(latest, observed)
             ended = bool(reset and reset <= now)
-            current = now - observed < AGE_HOURS[w['period']] * 3_600_000 and not ended
+            current = is_fresh(w['period'], observed, reset, now)
             state = 'Reset passed' if ended else 'Stale' if not current else SOURCES[w['source']]
             if current:
                 available.add(name)
@@ -157,7 +163,7 @@ class Panel:
         self.when.config(text=tr('Latest reading  {}\nNext reset  {}', from_time, reset))
         cursor = next(row for row in data['rows'] if row['provider'] == 'cursor')
         note = 'Cursor signed out. Office checks the CLI.' if (
-            cursor['state'] == 'Dashboard signed out') else 'Only limits and model names are shared.'
+            cursor['state'] == 'Dashboard signed out') else 'Only limits, models and token totals are shared.'
         if cursor['state'] == 'CLI-managed login':
             note = 'Cursor limits are in Cursor Usage.'
         self.cursor.config(text=tr(note))

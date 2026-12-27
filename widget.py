@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.14.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.15.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -121,7 +121,9 @@ STYLES = ['Pixel', 'Classic']
 
 # ── Color filters (colour-blindness) ──────────────────────────────────────────
 # "Weak ..." swaps the three usage colours (bars, percentages, dots) for ones that eye type can tell
-# apart, chosen for each theme: as light and as strong as the theme's own, at least 4.5 : 1 on its
+# apart, and the orange and yellow of the title, the switch and the plan names with them (to a weak eye
+# that orange is the red of a full limit). The token chart has its own set per filter
+# (token_chart.SERVICE_COLORS). The usage colours are chosen for each theme: as light and as strong as the theme's own, at least 4.5 : 1 on its
 # card, and still blue or green / yellow / red. tests/test_widget.py checks them with a
 # colour-blindness simulation. Grayscale and High contrast change the whole popup.
 FILTERS = {
@@ -169,8 +171,8 @@ SETTING_HELP = {
              'Dark: Dark, Mocha, Macchiato, Frappe.  Light: Light, Latte.',
     'Limits': 'What the bars and percentages show.\nUsed: how much is spent.\nLeft: how much remains.\n'
               'The colours mean the same in both.',
-    'Filter': 'For colour-blind eyes: changes only the usage colours\n'
-                    '(plenty left / getting used / nearly gone) to ones you can tell apart.\n'
+    'Filter': 'For colour-blind eyes: changes the colours of the limits\n'
+                    'and of the token chart to ones you can tell apart.\n'
                     'Weak green = deuteranopia, weak red = protanopia, weak blue = tritanopia.\n'
                     'Grayscale: no colour at all.  High contrast: brighter text and colours.',
 }
@@ -244,6 +246,8 @@ def theme_colors(theme, cf):
         C['accent'] = C['accent2'] = C['text']
     else:
         C.update(zip(('best', 'good', 'avoid'), f.get(theme) or f.get('dark' if dark else 'light', ())))
+        if f:
+            C['accent'], C['accent2'] = C['best'], C['good']
     if f.get('strong'):
         C['bg'] = C['card'] = '#000000' if dark else '#FFFFFF'
         C['text'] = '#FFFFFF' if dark else '#000000'
@@ -265,8 +269,8 @@ def theme_colors(theme, cf):
 
 def chart_colors(C, cf):
     """{service: (input, output)} for the token chart, for the colours of theme_colors(theme, cf)."""
-    f = FILTERS.get(OLD_FILTERS.get(cf, cf)) or {}
-    base = token_chart.service_colors(C, is_dark(C['card']), f.get('gray'), f.get('strong'))
+    cf = OLD_FILTERS.get(cf, cf)
+    base = token_chart.service_colors(is_dark(C['card']), cf if cf in FILTERS else 'Off')
     return {k: token_chart.series_colors(c, C, contrast, _rgb) for k, c in base.items()}
 
 
@@ -607,9 +611,43 @@ def _remote_windows(key, raw):
     return out, r
 
 
+CLOSE = 70                  # percent: from here a limit without a row of its own takes the third row
+_SCOPE_NAMES = {'external': '3P'}
+_SPAN_NAMES = {'h5': '5h', 'week': 'week', 'month': 'month'}
+
+
+def _limit_id(window):
+    """What a limit is, whichever row it stands in. None for a service's plain 5-hour or weekly limit."""
+    scope = window.get('scope') or (window.get('label') or '').lower()
+    return f"{scope}-{window['period']}" if scope and window.get('period') else None
+
+
+def rank_limits(key, windows, meta, observed):
+    """(the rows of the card, the limits that have no row). A card has three rows; when a limit without one
+    is nearly used up, it takes the third row, so the card never looks better than the tray icon."""
+    windows = {w: dict(v, observed=observed) for w, v in windows.items()}
+    shown = {_limit_id(v) for v in windows.values()}
+    rest = []
+    for item in meta.get('scoped') or []:
+        if isinstance(item, dict) and item.get('period') in _SPAN_NAMES and _limit_id(item) not in shown:
+            name = _SCOPE_NAMES.get(item['scope'], str(item['scope']).title())
+            rest.append(dict(item, observed=observed, label=f"{name} {_SPAN_NAMES[item['period']]}"
+                             if key == 'antigravity' else name))
+    now = time.time() * 1000
+    live = [r for r in rest if office_dashboard.is_fresh(r['period'], observed, office_bridge.stamp(r.get('reset')), now)]
+    top = max(live, key=lambda r: r['pct'], default=None)
+    third = windows.get('month') or {}
+    if key != 'cursor' and top and top['pct'] >= max(CLOSE, third.get('pct') or 0):
+        rest.remove(top)
+        if third.get('pct') is not None:
+            rest.append(third)
+        windows['month'] = top
+    return windows, rest
+
+
 def compute_service(key, cfg, now_u, now_l, remote=None):
-    """Return dict w -> {pct, used, limit, reset_l, pool, na, stale} for
-    one service. remote: {window: {pct|na, reset, pool}} live snapshot."""
+    """Return dict w -> {pct, used, limit, reset_l, pool, na, stale, old} for
+    one service. stale: no current reading; old: the last one, too old to count but still shown. remote: {window: {pct|na, reset, pool}} live snapshot."""
     res = {}
     tz = cfg['tz_off']
     svc = cfg['services'][key]
@@ -637,9 +675,15 @@ def compute_service(key, cfg, now_u, now_l, remote=None):
                     used, pool = 0, (0, pool[1])
                 reset_l = _roll_reset(rw.get('period', w), reset_l, now_l)
                 note = 'new window starts with next use' if reset_l is None else 'est.'
+            seen = rw.get('observed')
+            guess = note in ('est.', 'new window starts with next use')
+            old = not guess and seen is not None and not office_dashboard.is_fresh(
+                rw.get('period', w), seen, None, office_bridge.stamp(now_u))
+            if old and not note:
+                note = collectors.read_ago((office_bridge.stamp(now_u) - seen) / 1000)
             res[w] = dict(pct=pct, used=used, limit=lim, reset_l=reset_l,
                           money=office_bridge.budget(rw.get('money')),
-                          pool=pool, stale=bool(note and ('old' in note or 'est.' in note or 'new window' in note)), note=note)
+                          pool=pool, stale=guess or old, old=old, note=note)
             continue
         if svc['mode'] == 'auto':
             res[w] = dict(pct=None, used=None, limit=None, reset_l=None,
@@ -981,9 +1025,7 @@ class App:
 
     def _pcts(self, k):
         """Every current percentage of a service, the Orchestra rows included."""
-        u = self._usage.get(k) or {}
-        pcts = [d.get('pct') for w, _ in self._windows(k)
-                for d in [u.get(w) or {}]
+        pcts = [d.get('pct') for _id, _name, d in self._limits(k)
                 if not (d.get('na') or d.get('stale'))
                 and d.get('pct') is not None]
         alias = 'google' if k == 'antigravity' else k
@@ -1078,6 +1120,7 @@ class App:
         if self._office:
             self._office.close()
         old = {self._outer, *(v[0]['_outer'] for v in self.__dict__.get('_views', {}).values())}
+        self._drop_charts()
         self._office, self._views, self._need = None, {}, {}
         if self._visible:                    # more cards per row may need a smaller scale here
             self._cols = columns_for(len(self._shown()), self._orchestra)
@@ -1166,10 +1209,12 @@ class App:
         """Window height = what the taller of the two styles needs, so a style change does not
         resize the popup. A visible popup keeps its bottom edge where it was."""
         self._pop.update_idletasks()
-        self._need = {**getattr(self, '_need', {}), self._pixel: self._outer.winfo_reqheight()}
+        need = self._outer.winfo_reqheight()
+        self._need = {**getattr(self, '_need', {}), self._pixel: need}
+        chart = self._charts.get(self._pixel)
+        if chart:                            # its room is kept free: a new height repaints everything, which takes seconds
+            self._need['chart'] = need - self._grid.winfo_reqheight() + chart.need
         height = max(self._need.values())
-        if self._tokens:                     # the chart may need more room than the cards it covers
-            height = max(height, self._outer.winfo_reqheight() - self._grid.winfo_reqheight() + self._tokens.need)
         _left, top, _right, bottom = self._work_area()
         size = round(popup_width(self._cols) * self._scale), min(height, bottom - top)
         if size == (self._W, self._H):
@@ -1831,7 +1876,7 @@ class App:
             self.__dict__.update(kept)
         self._show_update()
         self._need = {**self._need, **{v['_pixel']: v['_outer'].winfo_reqheight() for v in views}}
-        self._renew_tokens()
+        self._renew_tokens(words=True)
         self._fit_height()
 
     def _rebuild(self):
@@ -1929,6 +1974,7 @@ class App:
         if scale == self._scale:
             return
         self._scale = scale
+        self._drop_charts()                  # built for the old size
         others = [parts['_outer'] for parts, _worn in self.__dict__.get('_views', {}).values()
                   if parts['_outer'] is not self._outer]
         if self._pop.attributes('-alpha') == 0:
@@ -1989,6 +2035,7 @@ class App:
         return self._pop.winfo_y() < -10000
 
     _tokens = _token_store = None        # the token chart over the cards, and the counts it keeps showing
+    _charts = {}                         # {pixel style: its chart}, kept once built
 
     def _open_tokens(self):
         """Show the token chart in the place of the cards."""
@@ -1999,38 +2046,72 @@ class App:
         if self._office:
             self._office.close()
         self._close_add()
-        self._token_store = self._token_store or token_usage.Store()
-        self._chart()
+        self._name_tokens(True)
+        self._pop.update_idletasks()                     # the click is answered before the chart is drawn
+        self._tokens = self._chart()
+        self._tokens.show()
+        self._fit_height()
         self._tokens.frame.focus_force()                 # for the arrow keys and Escape
 
     def _chart(self):
-        kept = len(self._words)
-        self._tokens = token_chart.View(self, self._token_store, chart_colors(self._C, self.S['cf']))
-        del self._words[kept:]                           # a new language builds the chart again
+        """The chart of this style in the present colours. Built once per style and language."""
+        colors = chart_colors(self._C, self.S['cf'])
+        chart = self._charts.get(self._pixel)
+        if not chart:
+            self._token_store = self._token_store or token_usage.Store()
+            kept = len(self._words)
+            chart = token_chart.View(self, self._token_store, colors)
+            del self._words[kept:]                       # a new language builds the chart again
+            self._charts = {**self._charts, self._pixel: chart}
+        elif chart.C != self._C or chart.colors != colors:
+            chart.recolor(self._C, colors)
+        return chart
+
+    def _ready_chart(self):
+        """Build the chart while the popup is closed, so that the first click finds it ready."""
+        if self._visible or self._gone or self._charts.get(self._pixel):
+            return
+        self._chart().hide()
+        self._fit_height()
+        self._pop.geometry(f"{self._W}x{self._H}+0+-20000")
+
+    def _drop_charts(self):
+        """Forget the charts that are not on screen."""
+        for chart in self._charts.values():
+            if chart is not self._tokens:
+                chart.close()
+        self._charts = {k: v for k, v in self._charts.items() if v is self._tokens}
+
+    def _renew_tokens(self, words=False):
+        """Another style, theme or, with `words`, language: the open chart follows."""
+        old = self._tokens
+        if words:
+            self._drop_charts()
+            self._charts = {}
+        if not old:
+            return
+        self._tokens = self._chart()
+        if self._tokens is not old:
+            self._tokens.show()
+            old.close() if words else old.hide()
         self._name_tokens()
         self._fit_height()
-
-    def _renew_tokens(self):
-        """Another style, theme or language: draw the chart again, then drop the old one below it."""
-        old = self._tokens
-        if old:
-            self._chart()
-            old.close()
 
     def _close_tokens(self):
         """Back to the cards. True if the chart was there."""
         old, self._tokens = self._tokens, None
         if not old:
             return False
-        old.close()
         self._name_tokens()
+        self._pop.update_idletasks()
+        old.hide()
         self._fit_height()
         return True
 
-    def _name_tokens(self):
+    def _name_tokens(self, opening=False):
         """The button says where it leads; it is as wide as the longer of its two names."""
         names = tr('Token usage'), tr('Limits')
-        self._button_text(self._tokens_btn, names[bool(self._tokens)], max(map(len, names)))
+        self._button_text(self._tokens_btn, names[bool(self._tokens or opening)], max(map(len, names)))
 
     def _hide(self):
         self._visible = False
@@ -2056,6 +2137,7 @@ class App:
         own_window(self._pop, self._root)
         if self._gone:
             self._root.after(200, self._tidy)
+        self._root.after(400, self._ready_chart)
 
     # ── loops ─────────────────────────────────────────────────────────────────
     def _start_loops(self):
@@ -2131,6 +2213,7 @@ class App:
             return
         self._scan_pending = False
         gen = self._scan_generation
+        store = self._token_store = self._token_store or token_usage.Store()
         settings = copy.deepcopy(self.S['services'])
         tz = self.S['tz_off']
         enabled = {k: v.get('enabled', True) and v.get('mode') != 'manual' for k, v in settings.items()}
@@ -2175,10 +2258,12 @@ class App:
                 collectors._dbg('scan: ' + type(exc).__name__)
             finally:
                 self._root.after(0, lambda: finish(raw))
-            try:                                     # last: some tools take seconds to list their models
-                model_list.share(active)
-            except Exception as exc:
-                collectors._dbg('models: ' + type(exc).__name__)
+            for what, task in (('tokens', lambda: token_usage.share(store)),
+                               ('models', lambda: model_list.share(active))):      # last: some tools take seconds to answer
+                try:
+                    task()
+                except Exception as exc:
+                    collectors._dbg(f'{what}: {type(exc).__name__}')
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -2186,10 +2271,15 @@ class App:
         """Take over the services that `raw` has an answer for; the others keep what they show."""
         self._remote = dict(getattr(self, '_remote', None) or {})
         self._meta = dict(self._meta)
+        self._rowless = dict(self._rowless)
+        measured = {k: office_bridge.stamp(at) for k, at in collectors.measured_at().items()}
         for key, cfg in self.S['services'].items():
             if not collectors.answered(key, raw):
                 continue
-            self._remote[key], meta = _remote_windows(key, raw)
+            windows, meta = _remote_windows(key, raw)
+            observed = (office_bridge.stamp(meta.get('fetched')) or measured.get('google' if key == 'antigravity' else key)
+                        or int(time.time() * 1000))
+            self._remote[key], self._rowless[key] = rank_limits(key, windows, meta, observed)
             self._meta[key] = meta
             plan = meta.get('plan')
             if plan and plan in SERVICES[key]['plans'] and cfg['mode'] == 'auto':
@@ -2199,6 +2289,18 @@ class App:
         self._alert()
 
     _meta = {}
+    _rowless = {}                 # service -> its limits that have no row on the card
+
+    def _limits(self, key):
+        """(what it is, its name, its reading) of every limit of a service, also those the card has no row for."""
+        auto = self.S['services'][key]['mode'] == 'auto'
+        for w, wlabel in self._windows(key):
+            yield (auto and _limit_id(self._raw(key, w)) or w, self._label(key, w, wlabel),
+                   (self._usage.get(key) or {}).get(w) or {})
+        for item in self._rowless.get(key) or [] if auto else []:
+            period = item['period']
+            yield (_limit_id(item), tr(item['label']), compute_service(
+                key, self.S, unow(), lnow(self.S['tz_off']), {period: item})[period])
 
     def _alert(self):
         """Say once when a limit gets close, and when it is available again."""
@@ -2209,8 +2311,7 @@ class App:
             if not cfg.get('enabled', True) or cfg['mode'] != 'auto':
                 told.pop(key, None)              # a later reading starts afresh
                 continue
-            for w, wlabel in self._windows(key):
-                d = (self._usage.get(key) or {}).get(w) or {}
+            for w, name, d in self._limits(key):
                 if d.get('na') or d.get('stale') or d.get('pct') is None:
                     continue
                 pct, mine = d['pct'], told.setdefault(key, {})
@@ -2218,7 +2319,7 @@ class App:
                 if not news:
                     continue
                 amount = tr('{}% left', round(max(0, 100 - pct))) if left else tr('{}% used', round(pct))
-                line = f"{SERVICES[key]['name']} {self._label(key, w, wlabel)}: "
+                line = f"{SERVICES[key]['name']} {name}: "
                 if news == 'renewed':
                     line += tr('available again, {}', amount)
                 else:
@@ -2395,7 +2496,7 @@ class App:
                 card['dot'].config(bg=C['border'])
                 continue
             u = self._usage.get(key) or {}
-            worst = 'best'
+            worst = None                         # no current reading: grey, not green
             rank = {'best': 0, 'good': 1, 'avoid': 2}
             shown = self._windows(key)
             if card.get('shown') != shown:
@@ -2414,23 +2515,27 @@ class App:
                     r['info'].config(text=language.note(d.get('note') or 'n/a'))
                     self._draw_bar(r['bar'], 0, C['border'])
                     continue
-                if d.get('stale'):
+                old = d.get('old')
+                if d.get('stale') and not old:
                     r['pct'].config(text='—', fg=C['muted'])
                     r['info'].config(text=tr('stale, run the CLI to refresh'))
                     self._draw_bar(r['bar'], 0, C['border'])
                     continue
                 pct = min(d.get('pct', 0), 999)
                 st = status_of(pct)
-                if rank[st] > rank[worst]:
+                if not old and (worst is None or rank[st] > rank[worst]):
                     worst = st
+                colour = C['muted'] if old else C[f'{st}_hi']
                 left = self.S.get('show') == 'left'
                 shown = max(0, 100 - pct) if left else pct
-                r['pct'].config(text=f"{shown:.0f}%", fg=C[f'{st}_hi'])
+                r['pct'].config(text=f"{shown:.0f}%", fg=colour)
                 # info text
                 reset_l = d.get('reset_l')
                 period = w if cfg['mode'] == 'manual' else self._raw(key, w).get('period') or w
                 passed, out = pace.pace(period, pct, reset_l, now_l)
-                self._draw_bar(r['bar'], min(shown, 100), C[f'{st}_hi'],
+                if old:
+                    passed = out = None              # its speed says nothing about now
+                self._draw_bar(r['bar'], min(shown, 100), colour,
                                1 - passed if left and passed is not None else passed)
                 pool = d.get('pool')
                 if d.get('money'):
@@ -2450,11 +2555,13 @@ class App:
                     rem = fmt_countdown(reset_l - now_l)
                     at = (fmt_clock(reset_l, u24) if period == 'h5'       # Cursor's first row is a month
                           else fmt_dt_short(reset_l, u24))
-                    info = f"{base} · {at} · {rem}" if base else f"{tr('resets {}', at)} · {rem}"
+                    info = f"{base} · {at}" if base else tr('resets {}', at)
+                    if not old:                  # the age of an old reading needs the room
+                        info += f" · {rem}"
                 if note:
                     info = f"{note} · {info}" if info and info != '—' else note
                 r['info'].config(text=info)
-            card['dot'].config(bg=self.dc(worst))
+            card['dot'].config(bg=self.dc(worst) if worst else NO_READING)
 
     def _draw_bar(self, canvas, pct, color, mark=None):
         """`mark`: where the bar would be if the limit were used evenly over its window, 0..1."""

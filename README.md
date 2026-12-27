@@ -1,4 +1,4 @@
-# ClaWus 2.14.0
+# ClaWus 2.15.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window.
 
@@ -40,14 +40,14 @@ A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settin
 - **White line:** it shows how much of the time has passed. If the bar is past the line, you are using the limit faster than the time passes. Rest the mouse on a bar to read this in words.
 - **Icon colour:** the tray icon flows from green over yellow (70%) to red (90%) as a limit fills up. It follows the fullest limit of all services. To follow one service, right-click the icon, open **Icon colour follows** and choose it. Grey means there is no current reading.
 - **Used or Left:** the switch at the bottom changes between the used and the remaining percentage.
-- **Token usage:** click **Token usage** to see a chart in the place of the limits, and **Limits** to go back. Choose the last 7, 10, 15, 30, 60 or 90 days, or all time. All time goes back as far as the logs on your computer; when it is long, a bar stands for a week. Each service has its company's colour. Point at a day to read its numbers. The first count can take a few minutes if you have many logs. Cursor and Antigravity keep no counts on your computer. If you use them through Pixel AI Orchestra, the chart shows that use; what you do in their own apps is missing.
+- **Token usage:** click **Token usage** to see a chart in the place of the limits, and **Limits** to go back. Choose today, the last 7, 10, 15, 30, 60 or 90 days, or all time. Today is shown hour by hour, over 24 hours; a Mistral Vibe session counts in the hour it began. All time goes back as far as the logs on your computer; when it is long, a bar stands for a week. Each service has its company's colour. Point at a day to read its numbers. The first count can take a few minutes if you have many logs. Cursor and Antigravity keep no counts on your computer. If you use them through Pixel AI Orchestra, the chart shows that use; what you do in their own apps is missing. Orchestra's calls to Claude and Codex are counted too.
 - **Look:** choose one of six themes, a colour filter, and the Classic or Pixel style.
 - **Add a service:** click **Add**. **Other…** adds any service with numbers you enter yourself.
 - **Change a card:** click **...** on it to turn it off, choose the plan or enter the numbers by hand.
 
 ## Privacy
 
-ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number. The token chart is counted from the logs on your computer and from Pixel AI Orchestra's records, if you have it; ClaWus keeps only the numbers, no text.
+ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number. The token chart is counted from the logs on your computer and from Pixel AI Orchestra's records, if you have it; ClaWus keeps only the numbers, no text. If Pixel AI Orchestra is on the computer, ClaWus passes the token totals per day on to it.
 
 ## Help
 
@@ -78,7 +78,7 @@ Nothing is estimated from conversations: a card without a live reading says so a
 
 ClaWus is also the local quota source for **Pixel AI Orchestra**. If that program is installed on the computer, a panel with a summary of the feed appears in the popup. Open **All windows** in it for the source and the observation time of every row.
 
-`%LOCALAPPDATA%\ClaWus\office-usage-v1.json` is a versioned feed of provider status and measurements. Times are UTC milliseconds. A window contains `period`, `scope`, `used`, `observed`, `reset`, `source` and optionally `money`. Monetary records contain only `used`, `cap` and `currency`. A provider can also have `models`: `ids` (names only), `at`, and `from`, which is `list` for all the models the tool offers and `used` for those seen in its logs (Claude Code keeps no list). The empty sibling lock file serializes writes. The last successful data survives temporary failures without receiving a newer timestamp.
+`%LOCALAPPDATA%\ClaWus\office-usage-v1.json` is a versioned feed of provider status and measurements. Times are UTC milliseconds. A window contains `period`, `scope`, `used`, `observed`, `reset`, `source` and optionally `money`. Monetary records contain only `used`, `cap` and `currency`. A provider can also have `models`: `ids` (names only), `at`, and `from`, which is `list` for all the models the tool offers and `used` for those seen in its logs (Claude Code keeps no list). When Orchestra has been used on the computer, `tokens` holds what ClaWus counted: `days` with `[input, cache, output]` per provider and local date for the last 370 days since `since`, `before` with one sum of the older days, and `at`, the time of the count. ClaWus counts for this at most every ten minutes. Orchestra's own calls are part of the totals. The empty sibling lock file serializes writes. The last successful data survives temporary failures without receiving a newer timestamp.
 
 Run `python -X utf8 office_bridge.py` to read a sanitized view with a local fallback for Claude and Codex. The optional `--refresh` reads supported usage endpoints and respects the tray settings. The local feed excludes prompts, filenames, account identifiers, access tokens and raw API responses.
 
