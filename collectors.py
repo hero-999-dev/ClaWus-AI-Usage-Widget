@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """ClaWus usage collectors.
 
-Asks each service for the limits of the signed-in account; Codex is asked through its own program, and
-the rate limits it writes into its session files are the fallback. Nothing is estimated from conversations. All timestamps are naive UTC datetimes.
+Asks each service for the limits of the signed-in account; Codex and Antigravity are asked through their own
+programs, and the rate limits that Codex writes into its session files are its fallback. Nothing is estimated from conversations. All timestamps are naive UTC datetimes.
 """
 
 import json
@@ -35,13 +35,50 @@ def drop_snapshot():
         pass
 
 
-VERSION = '2.16.0'
+VERSION = '2.18.0'
+
+
+LOG_MAX = 256 * 1024                # bytes
+
+
+def shorten(f, limit, more=0):
+    """Cut a log, open as a+b, to the newest half of `limit` when `more` bytes would not fit any more."""
+    size = f.seek(0, 2)
+    if size + more > limit:
+        f.seek(max(0, size - limit // 2))
+        tail = f.read()
+        f.truncate(0)
+        f.write(tail[tail.find(b'\n') + 1:])
+
+
+def _hold(f):
+    """Keep other writers of the log `f` waiting until it is closed; the counting process writes to it too.
+    False when another one holds it for longer than a moment."""
+    if os.name != 'nt':
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_EX)
+        return True
+    import msvcrt
+    for _ in range(20):
+        f.seek(1 << 30)             # a byte far behind the end: the text itself stays readable
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            time.sleep(.01)
+    return False
 
 
 def _dbg(msg):
+    line = (datetime.now(timezone.utc).isoformat() + ' ' + msg + os.linesep).encode('utf-8', 'replace')
     try:
-        with open(_app_dir() / 'clawus-debug.log', 'a', encoding='utf-8') as f:
-            f.write(datetime.now(timezone.utc).isoformat() + ' ' + msg + '\n')
+        with open(_app_dir() / 'clawus-debug.log', 'a+b') as f:
+            if _hold(f):
+                try:
+                    shorten(f, LOG_MAX, len(line))
+                except OSError:         # another program has the log mapped: longer, but with this line
+                    pass
+            f.write(line)
     except Exception:
         pass
 
@@ -209,7 +246,7 @@ def _claude_credit(data):
         amt = ((eu['monthly_limit'] - (eu.get('used_credits') or 0))
                / 10 ** int(eu.get('decimal_places', 2)))
         cur = eu.get('currency')
-    if amt <= 0:
+    if not 0 < amt < float('inf'):
         return None
     sym = _CURRENCY.get(cur or 'USD', f'{cur} ')
     return f'+{sym}{amt:.2f}'
@@ -221,14 +258,101 @@ def _why(exc):
     return getattr(exc, 'code', None) or (type(reason).__name__ if reason else '-')
 
 
+def _unknown(cache, name, why, now, wait=300):
+    """Leave the service alone for `wait` seconds, and log the reason once: `why` has field names and types only."""
+    cache['retry'] = now + wait
+    if cache.get('why') != why:
+        cache['why'] = why
+        _dbg(f'{name}: {why}')
+
+
+def _claude_pct(node, field):
+    """(percent, None), (None, None) when the service says there is no such limit, or (None, what is unreadable)."""
+    if not isinstance(node, dict):
+        return None, node if node is None else type(node).__name__
+    if field not in node:
+        return None, field + ' missing'
+    value = node[field]
+    pct = office_bridge.number(value) if isinstance(value, (int, float)) else None
+    if value is None or pct is not None and pct >= 0:
+        return pct, None
+    return None, f'{field} {type(value).__name__}'
+
+
+def _claude_family(name):
+    return next((f for f in ('fable', 'opus', 'sonnet', 'haiku') if f in name), name)
+
+
+def _claude_models(limits, held, now, why):
+    """(the weekly limits of single models, one row each; whether the answer says anything about them). What
+    cannot be read goes to `why` and keeps its row of `held`; a row without a model name comes last."""
+    def names(row):
+        return {row['name'], row['scope']}      # older snapshot files know only the family
+
+    rows, gone, faults, vague = [], set(), len(why), not isinstance(limits, list)
+    if vague:
+        why.append('limits ' + type(limits).__name__)
+        limits = []
+    for lim in limits:
+        if not isinstance(lim, dict) or not isinstance(lim.get('kind'), str):
+            vague = True
+            why.append('limits item without a kind')
+            continue
+        if lim['kind'] != 'weekly_scoped':
+            continue
+        name = lim
+        for field in ('scope', 'model', 'display_name'):
+            name = name.get(field) if isinstance(name, dict) else None
+        if not isinstance(name, str) or not name:
+            name, vague = 'Model', True
+            why.append('limits item without a model name')
+        row = dict(reset=lim.get('resets_at'), pool=None, period='week', label=name[:7], name=name.lower(),
+                   scope=_claude_family(name.lower()), observed=now)
+        pct, bad = _claude_pct(lim, 'percent')
+        if bad:
+            why.append('limits ' + bad)
+            row = next((r for known in (row['name'], row['scope']) for r in held if r['name'] == known), None)
+            if row:
+                rows.append(row)
+        elif pct is None:
+            gone |= names(row)
+        else:
+            rows.append(dict(row, pct=pct))
+    known = len(why) == faults or bool(gone) or any(r['observed'] == now for r in rows)
+    if vague:
+        rows += [r for r in held if r['name'] not in gone.union(*map(names, rows))]
+    single = {}
+    for r in rows:                              # one row per name: the newest, then the fullest
+        if r['name'] not in single or (r['observed'], r['pct']) > (single[r['name']]['observed'], single[r['name']]['pct']):
+            single[r['name']] = r
+    return sorted(single.values(), key=lambda r: r['name'] == 'model'), known
+
+
+def _claude_held(cache):
+    """(the five-hour and weekly windows, the model rows) of the last answer, each with the time it was read."""
+    data, ok = cache['data'] or {}, cache.get('ok') or cache['at']
+    plain = {w: {'observed': ok, **data[w]} for w in ('h5', 'week') if w in data}
+    month, scoped = data.get('month'), data.get('scoped') or []
+    if scoped and all('name' in s for s in scoped):
+        return plain, scoped                    # the month row is one of them
+    name = month.get('scope') or str(month.get('label')).lower() if month else ''
+    first = [{'observed': ok, **month, 'name': name, 'scope': _claude_family(name)}] if month else []
+    return plain, first + [{'observed': ok, 'pool': None, 'label': s['scope'].title(), 'name': s['scope'], **s}
+                           for s in scoped if s['scope'] not in name]
+
+
 def claude_remote_usage(max_age=120):
     """Fetch live plan usage from Anthropic's OAuth usage endpoint.
 
     Uses the token Claude Code stores in ~/.claude/.credentials.json.
-    Returns {'h5'|'week': dict(pct, reset_iso, pool=None),
+    Returns {'h5'|'week': dict(pct, reset, pool=None, observed=when it was read, in seconds),
              'month': the model-scoped weekly limit (Fable) with period='week',
-             'credit': '+€12.50' when usage credits are available}
-    or None on any failure. Result is cached for max_age seconds.
+             'scoped': the weekly limits of all models, that one included,
+             'credit': '+€12.50' when usage credits are available},
+    {} when the service says that there are no limits, or None when nothing is known or nobody is signed in.
+    Result is cached for max_age seconds. A window that is null in the answer does not exist. One that is
+    missing or unreadable keeps its last reading and that reading's time; so does everything after a failure.
+    An unreadable credit keeps the last one; a missing one means that there is none.
     """
     import time as _time
     now = _time.time()
@@ -237,21 +361,24 @@ def claude_remote_usage(max_age=120):
         _remote_cache['loaded'] = True
         try:
             snap = json.loads(_snapshot_path().read_text(encoding='utf-8'))
-            if _remote_cache['data'] is None and snap.get('data'):
-                _remote_cache['data'] = snap['data']
-                _remote_cache['at'] = _remote_cache['ok'] = float(snap.get('at', 0))
+            if _remote_cache['data'] is None and isinstance(snap['data'], dict) and snap['data']:
+                at = float(snap.get('at', 0))
+                _claude_held(dict(data=snap['data'], at=at))     # raises when it is not usable
+                _remote_cache.update(data=snap['data'], at=at, ok=at)
         except Exception:
             pass
     if now - _remote_cache['at'] < max_age and _remote_cache['data'] is not None:
-        return _remote_cache['data']
-    if now < _remote_cache['retry']:          # backing off after a failure
+        return _last(_remote_cache, now, None)
+    if now < _remote_cache['retry']:          # backing off after a failure or an unknown answer
         return _last(_remote_cache, now, None)
     try:
         creds = json.loads((HOME / '.claude' / '.credentials.json')
                            .read_text(encoding='utf-8'))
         tok = (creds.get('claudeAiOauth') or {}).get('accessToken')
-    except Exception:
+    except FileNotFoundError:
         return None
+    except Exception:                         # half-written while Claude Code renews its login
+        return _last(_remote_cache, now, None)
     if not tok:
         return None
     req = urllib.request.Request(
@@ -270,50 +397,47 @@ def claude_remote_usage(max_age=120):
         # keep showing the last good snapshot: its reset times stay right,
         # and the widget rolls a window forward once its reset has passed
         return _last(_remote_cache, now, None)
-    out = {}
-    fh = data.get('five_hour') or {}
-    if fh.get('utilization') is not None:
-        out['h5'] = dict(pct=float(fh['utilization']),
-                         reset=fh.get('resets_at'), pool=None)
-    sd = data.get('seven_day') or {}
-    if sd.get('utilization') is not None:
-        out['week'] = dict(pct=float(sd['utilization']),
-                           reset=sd.get('resets_at'), pool=None)
+    out, why = {}, []
+    if not isinstance(data, dict):
+        why.append('answer ' + type(data).__name__)
+        data = {}
+    held, models = _claude_held(_remote_cache)
+    known = False
+    for w, field in (('h5', 'five_hour'), ('week', 'seven_day')):
+        pct, bad = _claude_pct(data[field], 'utilization') if field in data else (None, 'missing')
+        known = known or not bad
+        if bad:
+            why.append(f'{field} {bad}')
+            if w in held:
+                out[w] = held[w]
+        elif pct is not None:
+            out[w] = dict(pct=pct, reset=data[field].get('resets_at'), pool=None, observed=now)
     # The plan has no monthly limit; the third row is the weekly limit of one
     # model (Fable today), from the 'limits' list.
-    scoped = [lim for lim in data.get('limits') or []
-              if isinstance(lim, dict) and lim.get('kind') == 'weekly_scoped'
-              and lim.get('percent') is not None]
-
-    def _model(lim):
-        return (((lim.get('scope') or {}).get('model') or {})
-                .get('display_name')) or 'Model'
-    pick = next((lim for lim in scoped if _model(lim) == 'Fable'),
-                scoped[0] if scoped else None)
-    if pick:
-        out['month'] = dict(pct=float(pick['percent']), reset=pick.get('resets_at'),
-                            pool=None, period='week', label=_model(pick)[:7], scope=_model(pick).lower())
-    out_scoped = []
-    for lim in scoped:
-        model_name = _model(lim).lower()
-        for family in ('fable', 'opus', 'sonnet', 'haiku'):
-            if family in model_name:
-                out_scoped.append(dict(period='week', scope=family, pct=lim['percent'], reset=lim.get('resets_at')))
-                break
-    if out_scoped:
-        out['scoped'] = out_scoped
-    credit = _claude_credit(data)
+    rows, told = _claude_models(data.get('limits'), models, now, why)
+    known = known or told
+    if rows:
+        out['month'] = max((r for r in rows if r['scope'] == 'fable'), key=lambda r: r['observed'], default=rows[0])
+        out['scoped'] = rows                    # the widget lifts a fuller one, also one without a name, to the card
+    try:
+        credit = _claude_credit(data)
+    except (AttributeError, TypeError, ValueError, ArithmeticError) as exc:
+        credit = (_remote_cache['data'] or {}).get('credit')
+        why.append('credit ' + type(exc).__name__)
     if credit:
         out['credit'] = credit
-    _remote_cache['at'] = _remote_cache['ok'] = now
-    _remote_cache['data'] = out or None
-    if out:
-        try:
-            _snapshot_path().write_text(json.dumps({'at': now, 'data': out}),
-                                        encoding='utf-8')
-        except Exception:
-            pass
-    return _remote_cache['data']
+    if why:
+        _unknown(_remote_cache, 'claude answer', ', '.join(dict.fromkeys(why)), now, 120)
+    else:
+        _remote_cache.update(why=None, retry=0.0 if out else now + 120)
+    if not known:
+        return _last(_remote_cache, now, None)
+    _remote_cache.update(at=now, ok=now, data=out)
+    try:
+        _snapshot_path().write_text(json.dumps({'at': now, 'data': out}), encoding='utf-8')
+    except Exception:
+        pass
+    return _last(_remote_cache, now, None)
 
 
 # ── Codex / ChatGPT: server rate-limit snapshots ─────────────────────────────
@@ -384,7 +508,10 @@ def codex_rate_limits():
 
 
 def _codex_reading(ts, rl):
-    res = {'fetched': ts, **office_bridge.codex_windows(rl)}
+    unread = {}
+    res = {'fetched': ts, **office_bridge.codex_windows(rl, unread)}
+    if unread:
+        res['unread'] = list(unread)
     plan = rl.get('plan_type')
     if plan:
         res['plan'] = {'plus': 'Plus', 'pro': 'Pro', 'prolite': 'Pro',
@@ -492,7 +619,11 @@ def codex_answer(result):
            'plan_type': rl.get('planType'),
            'credits': cr and {'unlimited': cr.get('unlimited'), 'has_credits': cr.get('hasCredits'),
                               'balance': cr.get('balance')}}
-    if not office_bridge.codex_windows(old):
+    unread = {}
+    known = office_bridge.codex_windows(old, unread)
+    if unread:
+        _unknown(_codex_cache, 'codex answer', ', '.join(unread.values()), time.time())
+    if not known:
         return None
     return dict(_codex_reading(datetime.now(timezone.utc).replace(tzinfo=None), old), source='service')
 
@@ -500,9 +631,17 @@ def codex_answer(result):
 _codex_cache = {'at': 0.0, 'data': None, 'retry': 0.0}
 
 
+def _codex_kept(new, held):
+    """`new`, plus the windows of `held` that `new` has but that could not be read, each with the time it was read."""
+    kept = {w: {'observed': held['fetched'], **held[w]} for w in new.get('unread') or ()
+            if held and w in held and w not in new}
+    return {**new, **kept} if kept else new
+
+
 def codex_usage():
     """Live limits from Codex itself, at most every five minutes. The session files, which only
-    change while Codex is used on this computer, are the fallback."""
+    change while Codex is used on this computer, are the fallback. A window that is null or missing in the
+    answer does not exist; one that is there but unreadable keeps its last live reading."""
     now = time.time()
     held = _codex_cache['data']
     if held and now - _codex_cache['at'] < 300:
@@ -510,11 +649,13 @@ def codex_usage():
     if now >= _codex_cache['retry']:
         live = _codex_live()
         if live:
-            _codex_cache.update(at=now, data=live, retry=0.0)
-            return live
+            _codex_cache.update(at=now, data=_codex_kept(live, held), retry=0.0)
+            if not live.get('unread'):
+                _codex_cache['why'] = None
+            return _codex_cache['data']
         _codex_cache['retry'] = now + 300
     known = [r for r in (held, codex_rate_limits()) if r]
-    return max(known, key=lambda r: r['fetched']) if known else None
+    return _codex_kept(max(known, key=lambda r: r['fetched']), held) if known else None
 
 
 # ── Cursor: live usage (dashboard API) ───────────────────────────────────────
@@ -595,9 +736,17 @@ def cursor_usage(max_age=60):
     # In-memory key only. Never return the key, credential or account identity.
     session = hashlib.sha256(tok.encode('ascii')).digest()
     if _cursor_cache.get('session') != session:
-        _cursor_cache.update(at=0.0, data=None, session=session)
+        _cursor_cache.update(at=0.0, data=None, session=session, retry=0.0, why=None)
     if 0 <= now - _cursor_cache['at'] < max_age and _cursor_cache['data'] is not None:
         return _cursor_cache['data']
+
+    def held():
+        cached = _cursor_cache['data']
+        if cached and 'month' in cached and 0 <= now - _cursor_cache['at'] < 600:
+            return {**cached, 'stale': True}
+        return None
+    if now < _cursor_cache.get('retry', 0):   # its last answer was not understood
+        return held()
     req = urllib.request.Request(
         'https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage',
         data=b'{}', method='POST',
@@ -620,16 +769,13 @@ def cursor_usage(max_age=60):
             _cursor_cache['data'] = {'plan': plan or None, 'signed_out': True}
             return _cursor_cache['data']
         _dbg(f'cursor failed: {type(exc).__name__} {_why(exc)}')
-        cached = _cursor_cache['data']
-        if cached and 'month' in cached and 0 <= now - _cursor_cache['at'] < 600:
-            return {**cached, 'stale': True}
-        return None
+        return held()
     out = parse_cursor_plan(data)
     if out is None:
-        return None
+        _unknown(_cursor_cache, 'cursor', 'no plan usage in its answer', now)
+        return held()
     out.update(plan=plan, fetched=now, source='service', na=['h5', 'week'])
-    _cursor_cache['at'] = now
-    _cursor_cache['data'] = out
+    _cursor_cache.update(at=now, data=out, retry=0.0, why=None)
     return out
 
 
@@ -693,10 +839,11 @@ def mistral_budget(data, headers=None, now=None):
 
     if (office_bridge.number(d.get('initial_budget')) or 0) > 0:
         add('month', d.get('usage_percentage'), d.get('reset_at'), d.get('used'), d.get('initial_budget'))
-    for window in (d.get('windows') or []):
+    windows = d.get('windows')
+    for window in windows if isinstance(windows, list) else []:
         if not isinstance(window, dict):
             continue
-        period = {'month': 'month', '5h': 'h5', 'week': 'week'}.get(window.get('name'))
+        period = {'month': 'month', '5h': 'h5', 'week': 'week'}.get(str(window.get('name')))
         amount = office_bridge.number(window.get('amount'))
         if period and (amount is None or amount > 0):
             add(period, window.get('usage_percentage'), window.get('resets_at'), window.get('used'), amount)
@@ -714,12 +861,27 @@ def mistral_budget(data, headers=None, now=None):
     return result if len(result['na']) < 3 else None
 
 
+def _without_budget(data):
+    """Whether Vibe says that the plan has no budget, unlike an answer of an unknown shape."""
+    if not isinstance(data, dict) or 'vibe_budget' not in data:
+        return False
+    d = data['vibe_budget']
+    if not isinstance(d, dict):
+        return d is None
+    windows = d.get('windows') or []
+    return ('initial_budget' in d and (d['initial_budget'] is None or office_bridge.number(d['initial_budget']) == 0)
+            and isinstance(windows, list)
+            and all(isinstance(w, dict) and office_bridge.number(w.get('amount')) == 0 for w in windows))
+
+
 def mistral_usage(max_age=300):
-    """GET-only billing status for the Vibe account. Never send a chat prompt."""
+    """GET-only billing status for the Vibe account. Never send a chat prompt. {} when the plan has no budget."""
     import time
     now = time.time()
     if now - _mistral_cache['at'] < max_age and _mistral_cache['data'] is not None:
         return _mistral_cache['data']
+    if now < _mistral_cache.get('retry', 0):  # no budget, or its last answer was not understood
+        return _last(_mistral_cache, now)
     tok = _mistral_key()
     if not tok:
         return None
@@ -736,7 +898,15 @@ def mistral_usage(max_age=300):
         data, headers = read('budget')
         out = mistral_budget(data, headers)
         if not out:
-            return None
+            if _without_budget(data):
+                _unknown(_mistral_cache, 'mistral', 'the plan has no budget', now)
+                _mistral_cache.update(at=now, ok=now, data={})
+            else:
+                _unknown(_mistral_cache, 'mistral', 'no budget in its answer', now)
+                held = _mistral_cache['data']
+                if held and not any((held.get(w) or {}).get('pct') is not None for w in office_bridge.PERIODS):
+                    _mistral_cache['data'] = {}         # it answers again: neither blocked nor signed out
+            return _last(_mistral_cache, now)
     except Exception as exc:
         code = getattr(exc, 'code', None)
         if code == 402:
@@ -753,7 +923,7 @@ def mistral_usage(max_age=300):
                 out['plan'] = str(plan['plan_name'])[:24]
         except Exception:
             pass
-    _mistral_cache.update(at=now, ok=now, data=out)
+    _mistral_cache.update(at=now, ok=now, data=out, retry=0.0, why=None)
     return out
 
 
@@ -815,14 +985,18 @@ def _run(command, timeout, cwd):
             raise
 
 
-def _agy_cli_usage():
-    import shutil
-    import subprocess
-    # Absolute folders only, never a project folder or a shell script. The last two: where installed() finds
-    # an agy whose folder is not on PATH.
+def _agy_binary():
+    """The agy program itself (absolute folders only, never a project folder or a script), or None. The last
+    two folders are where its installers put it, also when they are not on PATH."""
+    exe = 'agy.exe' if os.name == 'nt' else 'agy'
     names = program_dirs() + [str(Path(os.environ.get('LOCALAPPDATA') or HOME) / 'agy' / 'bin'), str(HOME / '.local' / 'bin')]
-    binary = shutil.which('agy.exe' if os.name == 'nt' else 'agy', path=os.pathsep.join(names))
-    if not binary or not os.path.isabs(binary):
+    return next((p for p in (os.path.join(n, exe) for n in names) if os.path.isfile(p)), None)
+
+
+def _agy_cli_usage():
+    import subprocess
+    binary = _agy_binary()
+    if not binary:
         return None
     try:
         command = [binary, 'usage', '--json'], 20, str(Path(binary).parent)      # it answers in 4 to 6 seconds
@@ -843,7 +1017,7 @@ def _agy_cli_usage():
 
 
 # at: when to ask again counts from here (Refresh sets it to 0); ok: when `data` was read
-_antigravity_cache = {'at': 0.0, 'ok': 0.0, 'data': None, 'access': None, 'access_exp': 0.0}
+_antigravity_cache = {'at': 0.0, 'ok': 0.0, 'data': None}
 
 
 def read_ago(age):
@@ -852,25 +1026,18 @@ def read_ago(age):
 
 
 def _last(cache, now, keep=3600):
-    """The last good answer after a failed one, for `keep` seconds (None: always); its age is noted
-    after ten minutes."""
-    data, age = cache['data'], now - (cache.get('ok') or cache['at'])
-    if data is None or keep and age >= keep:
+    """The last good answer, for `keep` seconds (None: always). A window read more than ten minutes ago has
+    its age as a note, and so has a limit of `scoped`; `observed` is the time of one that is older than the rest."""
+    data, ok = cache['data'], cache.get('ok') or cache['at']
+    if data is None or keep and now - ok >= keep:
         return None
-    if age < 600:
-        return data
-    return {'fetched': now - age,
-            **{k: dict(v, note=read_ago(age)) if k in office_bridge.PERIODS and v.get('pct') is not None
-               else v for k, v in data.items()}}
-
-
-AG_CLIENT_ID = ('1071006060591-tmhssin2h21lcre235vtolojh4g403ep'
-                '.apps.googleusercontent.com')
-AG_CLIENT_SECRET = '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'
-AG_MODELS_URL = ('https://daily-cloudcode-pa.googleapis.com'
-                 '/v1internal:fetchAvailableModels')
-AG_UA = ('antigravity/hub/2.24.0 (aidev_client; os_type=windows; '
-         'arch=x86_64; cl=fix_871)')
+    def aged(row):
+        age = now - (row.get('observed') or ok)
+        return dict(row, note=read_ago(age)) if row.get('pct') is not None and age >= 600 else row
+    out = {k: aged(v) if k in office_bridge.PERIODS and v else v for k, v in data.items()}
+    if data.get('scoped'):
+        out['scoped'] = [aged(s) for s in data['scoped']]
+    return out if not data or now - ok < 600 else {'fetched': ok, **out}
 
 
 def _antigravity_credential():
@@ -888,129 +1055,20 @@ def _antigravity_credential():
     return None
 
 
-def _antigravity_access(tok, now_ts):
-    """A fresh Google access token for the Antigravity credential."""
-    if (_antigravity_cache['access'] and
-            now_ts < _antigravity_cache['access_exp'] - 120):
-        return _antigravity_cache['access']
-    import urllib.parse
-    body = urllib.parse.urlencode({
-        'grant_type': 'refresh_token',
-        'refresh_token': tok['refresh_token'],
-        'client_id': AG_CLIENT_ID,
-        'client_secret': AG_CLIENT_SECRET,
-    }).encode()
-    req = urllib.request.Request('https://oauth2.googleapis.com/token', data=body,
-                                 method='POST',
-                                 headers={'Content-Type':
-                                          'application/x-www-form-urlencoded'})
-    with _response(req, 15) as r:
-        d = json.loads(r.read().decode('utf-8'))
-    _antigravity_cache['access'] = d['access_token']
-    _antigravity_cache['access_exp'] = now_ts + int(d.get('expires_in', 3600))
-    return d['access_token']
-
-
-def _antigravity_plan(access, now_ts):
-    """The Google AI subscription (paidTier) as 'Pro' / 'Ultra' / 'Free'.
-    currentTier stays 'free-tier' even with Google AI Pro; paidTier is the real plan.
-    Asked once an hour; None when the call fails."""
-    if _antigravity_cache.get('plan') and now_ts - _antigravity_cache.get('plan_at', 0) < 3600:
-        return _antigravity_cache['plan']
-    body = json.dumps({'metadata': {'ideType': 'ANTIGRAVITY',
-                                    'platform': 'PLATFORM_UNSPECIFIED',
-                                    'pluginType': 'GEMINI'}}).encode()
-    req = urllib.request.Request(AG_MODELS_URL.rsplit('/', 1)[0] + '/v1internal:loadCodeAssist',
-                                 data=body, method='POST',
-                                 headers={'Authorization': f'Bearer {access}',
-                                          'Content-Type': 'application/json',
-                                          'User-Agent': AG_UA})
-    try:
-        with _response(req, 15) as r:
-            d = json.loads(r.read().decode('utf-8'))
-    except Exception:
-        return _antigravity_cache.get('plan')
-    tier = str((d.get('paidTier') or {}).get('id') or '').lower()
-    plan = 'Ultra' if 'ultra' in tier else 'Pro' if 'pro' in tier else 'Free'
-    _antigravity_cache['plan'], _antigravity_cache['plan_at'] = plan, now_ts
-    return plan
-
-
-def _antigravity_row(model_id, model):
-    """Which card row a model's quota belongs to: Gemini Argon has its own
-    weekly limit, other Gemini models share a 5-hour one, and the other
-    providers' models (Claude, GPT-OSS) share a weekly one."""
-    if 'argon' in model_id:
-        return 'month'
-    if (model or {}).get('modelProvider') == 'MODEL_PROVIDER_GOOGLE':
-        return 'h5'
-    return 'week'
-
-
 def antigravity_usage(max_age=300):
-    """Live Antigravity model quotas, one row per quota group.
-
-    Returns {'h5': Gemini 5-hour, 'week': Claude/GPT-OSS weekly,
-             'month': Argon weekly (period='week', label='Argon'), 'na': [...]}.
-    pct is the group's most-used model. An unused group reports
-    "now + window" as its reset, so it gets no reset time until first use.
-    """
-    import time as _time
-    now = _time.time()
+    """The limits that agy reports (see agy_buckets). When it fails, its last answer for up to an hour.
+    Without agy on this computer no window has a reading, only the note that says so."""
+    now = time.time()
     if now - _antigravity_cache['at'] < max_age and _antigravity_cache['data'] is not None:
         return _antigravity_cache['data']
-    cli_data = _agy_cli_usage()
-    if cli_data:
-        _antigravity_cache.update(at=now, ok=now, data=cli_data)
-        return cli_data
-    tok = _antigravity_credential()
-    if not tok:
+    if not _agy_binary():
+        gap = {'na': True, 'note': 'needs agy'}
+        return {'h5': gap, 'week': gap, 'month': dict(gap, label='3P week')}
+    data = _agy_cli_usage()
+    if not data:
         return _last(_antigravity_cache, now)
-    try:
-        access = _antigravity_access(tok, now)
-        req = urllib.request.Request(AG_MODELS_URL, data=b'{}', method='POST',
-            headers={'Authorization': f'Bearer {access}',
-                     'Content-Type': 'application/json',
-                     'User-Agent': AG_UA})
-        with _response(req, 15) as r:
-            data = json.loads(r.read().decode('utf-8'))
-    except Exception:
-        return _last(_antigravity_cache, now)
-    groups = {}                     # row -> (remaining fraction, reset)
-    neon = []
-    for mid, m in (data.get('models') or {}).items():
-        qi = (m or {}).get('quotaInfo') or {}
-        frac = qi.get('remainingFraction')
-        if frac is None or not qi.get('resetTime'):
-            continue                # tab/autocomplete models have no quota window
-        frac = office_bridge.number(frac)
-        if frac is None:
-            continue
-        frac = max(0.0, min(1.0, frac))
-        w = _antigravity_row(mid, m)
-        if 'neon' in mid.lower():
-            neon.append((frac, qi['resetTime']))
-        if w not in groups or frac < groups[w][0]:
-            groups[w] = (frac, qi['resetTime'])
-    if not groups:
-        return _last(_antigravity_cache, now)
-    out = {'na': [w for w in ('h5', 'week', 'month') if w not in groups]}
-    for w, (frac, reset) in groups.items():
-        row = dict(pct=(1 - frac) * 100, reset=reset, pool=None)
-        if frac >= 1:
-            row.update(reset=None, note='starts with next use')
-        if w == 'month':
-            row.update(period='week', label='Argon')
-        out[w] = row
-    if neon:
-        fraction, reset = min(neon)
-        out['scoped'] = [dict(scope='neon', period='h5', pct=(1-fraction)*100,
-                              reset=reset if fraction < 1 else None)]
-    plan = _antigravity_plan(access, now)
-    if plan:
-        out['plan'] = plan
-    _antigravity_cache.update(at=now, ok=now, data=out)
-    return out
+    _antigravity_cache.update(at=now, ok=now, data=data)
+    return data
 
 
 def measured_at():
@@ -1022,7 +1080,8 @@ def measured_at():
 
 def login_state():
     """{service: fingerprint of its stored login, or None}. Hashes only, kept in memory: they
-    exist to notice that a login changed, and never leave this process."""
+    exist to notice that a login changed, and never leave this process. Antigravity's covers agy too:
+    only agy can read its limits, and agy may keep a login that is not visible here."""
     import hashlib
 
     def claude():
@@ -1048,9 +1107,13 @@ def login_state():
                                      "'cursorAuth/accessToken'").fetchone()
         return cli + repr(editor) if cli or editor else None
 
+    def antigravity():
+        agy = _agy_binary()
+        return agy and agy + ((_antigravity_credential() or {}).get('refresh_token') or '')
+
     out = {}
     for name, read in (('claude', claude), ('codex', codex), ('cursor', cursor), ('mistral', _mistral_key),
-                       ('antigravity', lambda: (_antigravity_credential() or {}).get('refresh_token'))):
+                       ('antigravity', antigravity)):
         try:
             value = read()
         except FileNotFoundError:
@@ -1063,7 +1126,8 @@ def login_state():
 
 def installed():
     """{service: 'login' or 'program'} for what this computer has: a stored login, or only the
-    program. Nothing is started and no network is used; a service that is missing was not found."""
+    program. For Antigravity 'login' means that agy is here, 'program' only the Antigravity app.
+    Nothing is started and no network is used; a service that is missing was not found."""
     out = {name: 'login' for name, value in login_state().items() if value}
     local = Path(os.environ.get('LOCALAPPDATA') or HOME)
     dirs = [Path(d) for d in program_dirs()] + [HOME / '.local' / 'bin', Path(os.environ.get('APPDATA') or HOME) / 'npm']
@@ -1072,17 +1136,13 @@ def installed():
             ('codex', 'codex', ()),
             ('cursor', 'cursor-agent', (local / 'Programs' / 'cursor' / 'Cursor.exe',)),
             ('mistral', 'vibe', ()),
-            ('antigravity', 'agy', (local / 'agy' / 'bin' / 'agy.exe',
-                                    local / 'Programs' / 'antigravity' / 'Antigravity.exe'))):
+            ('antigravity', None, (local / 'Programs' / 'antigravity' / 'Antigravity.exe',))):
         if name in out:
             continue
-        files = [d / (command + end) for d in dirs for end in (('.exe', '.cmd') if os.name == 'nt' else ('',))]
+        files = [d / (command + end) for d in dirs if command for end in (('.exe', '.cmd') if os.name == 'nt' else ('',))]
         try:
             if any(p.is_file() for p in (*files, *apps)):
                 out[name] = 'program'
-                # agy keeps its login where only agy can read it, so having agy is the best sign there is
-                if name == 'antigravity' and any(p.is_file() for p in (*files, apps[0])):
-                    out[name] = 'login'
         except OSError:
             pass
     return out
@@ -1091,7 +1151,7 @@ def installed():
 def forget(changed=None):
     """Make the next scan ask the services again. `changed`: services whose login changed, which
     also drops their old answers and tokens. None (the Refresh button) keeps the last answers
-    until new ones arrive, and keeps Claude's back-off after a 429."""
+    until new ones arrive, and keeps Claude's back-off."""
     caches = {'claude': _remote_cache, 'codex': _codex_cache, 'cursor': _cursor_cache,
               'mistral': _mistral_cache, 'antigravity': _antigravity_cache}
     for name in caches if changed is None else changed:
@@ -1099,16 +1159,12 @@ def forget(changed=None):
         if changed is None:
             if name != 'cursor':          # its cache age is also the reading's age, 60 s
                 cache['at'] = 0.0
-                if name == 'codex':
-                    cache['retry'] = 0.0
+            if name != 'claude':
+                cache['retry'] = 0.0
         elif name == 'claude':            # a renewed token is the usual change: keep the answer
             cache.update(at=0.0, retry=0.0)
-        elif name == 'antigravity':
-            cache.update(at=0.0, data=None, access=None, access_exp=0.0, plan=None)
-        elif name == 'codex':
-            cache.update(at=0.0, data=None, retry=0.0)
         else:
-            cache.update(at=0.0, data=None)
+            cache.update(at=0.0, data=None, retry=0.0, why=None)
 
 
 _LIVE = {'claude': 'claude_remote', 'codex': 'codex_rl', 'cursor': 'cursor_remote',
@@ -1153,7 +1209,8 @@ def collect_all(enabled=None, on_result=None, on_raw=None):
             name = running[task]
             try:
                 res[name] = task.result()
-            except Exception:
+            except Exception as exc:
+                _dbg(f'{name} failed: {type(exc).__name__}')
                 res[name] = None
             push(name)
     return res

@@ -156,6 +156,9 @@ def sanitize(snapshot, now=None):
         if not items and state == 'ok':
             state = 'missing'
         result['providers'][name] = {'status': state, 'windows': list(items.values())}
+        answered = stamp(group.get('answered'))
+        if answered and now-MAX_AGE <= answered <= now+120_000 and state != 'disabled':
+            result['providers'][name]['answered'] = answered
         if group.get('manual') is True:
             result['providers'][name]['manual'] = True
         models = model_names(group.get('models'), now)
@@ -170,7 +173,9 @@ def sanitize(snapshot, now=None):
 
 
 def make_snapshot(raw, measured=None, enabled=None, now=None):
-    """Normalize native ClaWus keys without leaking accounting data, settings or provider responses."""
+    """Normalize native ClaWus keys without leaking accounting data, settings or provider responses.
+    A window with its own `observed` keeps that time; the others have the time of their service. `answered` is the
+    time of the service's last answer, for merge(): a window that is not in it is gone. {} is an answer, None is not."""
     now = now or int(time.time() * 1000)
     measured = measured or {}
     groups = {}
@@ -197,7 +202,7 @@ def make_snapshot(raw, measured=None, enabled=None, now=None):
                 scope = {'month': 'argon', 'h5': 'gemini', 'week': 'external'}[period]
             scope = item.get('scope', scope)
             period = item.get('period') or ('week' if key in ('claude','google') and period=='month' else period)
-            x = row(period, scope, item.get('pct'), item.get('reset'), observed, kind)
+            x = row(period, scope, item.get('pct'), item.get('reset'), item.get('observed') or observed, kind)
             if x:
                 money = item.get('money')
                 pool = item.get('pool')
@@ -208,7 +213,8 @@ def make_snapshot(raw, measured=None, enabled=None, now=None):
                 windows.append(x)
         for item in (r.get('scoped') or []):
             if isinstance(item, dict):
-                x = row(item.get('period'), item.get('scope'), item.get('pct'), item.get('reset'), observed, kind)
+                x = row(item.get('period'), item.get('scope'), item.get('pct'), item.get('reset'),
+                        item.get('observed') or observed, kind)
                 if x:
                     windows.append(x)
         if r.get('signed_out'):
@@ -218,6 +224,8 @@ def make_snapshot(raw, measured=None, enabled=None, now=None):
         if enabled is not None and enabled.get(key, True) is False:
             status = 'disabled'
         groups[key] = {'status': status, 'windows': windows}
+        if isinstance(data, dict):
+            groups[key]['answered'] = r.get('fetched') or measured.get(key)
     return sanitize({'schema': SCHEMA, 'providers': groups}, now)
 
 
@@ -252,24 +260,27 @@ def apply_manual(snapshot, settings, tz=0):
 
 
 def merge(previous, current, now=None):
-    """Keep good observations on transient errors without ever renewing their timestamps."""
+    """Keep good observations on transient errors without ever renewing their timestamps. The result has no `answered`."""
     result, current = sanitize(previous, now), sanitize(current, now)
+    for old in result['providers'].values():
+        old.pop('answered', None)
     if 'tokens' in current:                                 # limits come more often than token totals
         result['tokens'] = current['tokens']
     for k, item in current['providers'].items():
         old = result['providers'].get(k)
+        answered = item.pop('answered', 0)
         if old and 'models' in old and item['status'] not in ('disabled', 'signed_out'):
             item.setdefault('models', old['models'])        # limits come more often than lists of models
         if old and not old.get('manual') and not item.get('manual'):
-            if item['status'] in ('missing', 'unavailable'):
+            previous_at = max((w['observed'] for w in old['windows']), default=0)
+            if item['status'] in ('missing', 'unavailable') and answered <= previous_at:
                 item['windows'] = old['windows'] + item['windows']
                 if item['status'] == 'missing':
                     item['status'] = 'unavailable' if old['windows'] else old['status']
             elif item['status'] == 'ok' and old['windows']:
                 # One successful provider response is one coherent set. Retire windows
                 # no longer offered, e.g. switching from a two-window to a weekly plan.
-                previous_at = max(w['observed'] for w in old['windows'])
-                incoming_at = max(w['observed'] for w in item['windows'])
+                incoming_at = max(answered, *(w['observed'] for w in item['windows']))
                 if incoming_at < previous_at:
                     continue
                 if incoming_at == previous_at:
@@ -381,8 +392,9 @@ def atomic_json(path, clean):
             tmp.unlink(missing_ok=True)
 
 
-def codex_windows(snapshot):
-    """Use actual window minutes. Primary/secondary order can be reversed or a window can be absent."""
+def codex_windows(snapshot, unread=None):
+    """Use actual window minutes. Primary/secondary order can be reversed or a window can be absent.
+    A dict `unread` gets {period: what is unreadable} for the windows that are there but cannot be used."""
     result = {}
     if not isinstance(snapshot, dict):
         return result
@@ -395,7 +407,11 @@ def codex_windows(snapshot):
                   if minutes is not None else fallback)
         pct = number(node.get('used_percent'))
         reset = stamp(node.get('resets_at'))
-        if not period or pct is None or pct < 0 or not reset:
+        if not period:
+            continue
+        if pct is None or pct < 0 or not reset:
+            if unread is not None:
+                unread[period] = f"{field} {'resets_at' if pct is not None and pct >= 0 else 'used_percent'}"
             continue
         iso = datetime.fromtimestamp(reset/1000, tz=timezone.utc).isoformat()
         if period not in result or result[period]['pct'] < pct:

@@ -61,16 +61,22 @@ $p = Start-Process $Setup '/S /RESTART' -PassThru      # -Wait would also wait f
 [void]$p.WaitForExit(120000)
 Start-Sleep 8
 Check (@(Get-Process ClaWus -ErrorAction SilentlyContinue).Count -eq 1) 'a self-update starts ClaWus again'
+if (-not (Test-Path "$app\clawus-tokens.db")) { Set-Content "$app\clawus-tokens.db" 'x' }
+Set-Content "$app\clawus-tokens-damaged-20260101-000000.db" 'x'
 Start-Process "$app\Uninstall.exe" '/S'
 foreach ($n in 1..40) { Start-Sleep 1; if (-not (Test-Path $app)) { break } }
-Check (-not (Test-Path $app)) 'uninstall removed the folder'
+Check (-not (Test-Path $app)) 'uninstall removed the folder, with the token history and its damaged copy'
 Check (-not (Test-Path $link)) 'uninstall removed the Start menu entry'
 Check (-not (Test-Path $key)) 'uninstall removed the Apps entry'
 
-# a folder of one's own, with a space in its name; an update without a folder stays there
+# a folder of one's own, with a space in its name and a token history that was kept; an update without a folder
+# stays there
 $own = "$env:RUNNER_TEMP\My Apps\ClaWus"
+New-Item -ItemType Directory -Force $own | Out-Null
+Set-Content "$own\clawus-tokens.db" 'kept'
 $p = Start-Process $Setup "/S /D=$own" -PassThru -Wait
 Check (($p.ExitCode -eq 0) -and (Test-Path "$own\ClaWus.exe") -and -not (Test-Path $app)) 'installed into a chosen folder'
+Check ((Get-Content "$own\clawus-tokens.db") -eq 'kept') 'the token history in it stayed'
 Remove-Item "$own\_internal\logo-small.png"
 $p = Start-Process $Setup '/S' -PassThru -Wait
 Check ((Test-Path "$own\_internal\logo-small.png") -and -not (Test-Path $app)) 'the update went to the same folder'

@@ -1,5 +1,5 @@
 ; ClaWus setup. Build:
-;   makensis /INPUTCHARSET UTF8 /DVERSION=2.16.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
+;   makensis /INPUTCHARSET UTF8 /DVERSION=2.18.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
 ; For the current user only, so no administrator rights. An update keeps settings.json.
 Unicode true
 !include MUI2.nsh
@@ -45,6 +45,8 @@ LangString NoWrite ${LANG_ENGLISH} "ClaWus cannot write to this folder. Please c
 LangString NoWrite ${LANG_TURKISH} "ClaWus bu klasöre yazamıyor. Lütfen başka bir klasör seçin."
 LangString Taken ${LANG_ENGLISH} "Another program is in this folder. Please choose another one."
 LangString Taken ${LANG_TURKISH} "Bu klasörde başka bir program var. Lütfen başka bir klasör seçin."
+LangString Keep ${LANG_ENGLISH} "Keep your token history? The file clawus-tokens.db then stays in this folder:$\r$\n$INSTDIR"
+LangString Keep ${LANG_TURKISH} "Token geçmişiniz kalsın mı? O zaman clawus-tokens.db dosyası bu klasörde kalır:$\r$\n$INSTDIR"
 
 Function SkipOnUpdate
   ReadRegStr $0 HKCU "${KEY}" InstallLocation
@@ -144,9 +146,18 @@ Section Uninstall
   RMDir /r "$INSTDIR\_internal"
   Delete "$INSTDIR\settings.json"
   Delete "$INSTDIR\clawus-debug.log"
+  Delete "$INSTDIR\clawus-fault.log"
   Delete "$INSTDIR\clawus-claude-snapshot.json"
-  Delete "$INSTDIR\clawus-tokens.db"
-  Delete "$INSTDIR\clawus-tokens.db-journal"
+  Delete "$INSTDIR\clawus-tokens-damaged-*"
+  StrCpy $2 no
+  ${If} ${FileExists} "$INSTDIR\clawus-tokens.db"
+  ${AndIf} ${Cmd} `MessageBox MB_YESNO|MB_ICONQUESTION "$(Keep)" /SD IDNO IDYES`
+    StrCpy $2 yes
+  ${EndIf}
+  ${If} $2 == no                                       ; a journal belongs to the database it is kept with
+    Delete "$INSTDIR\clawus-tokens.db"
+    Delete "$INSTDIR\clawus-tokens.db-journal"
+  ${EndIf}
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\ClaWus.lnk"

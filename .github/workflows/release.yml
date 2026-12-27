@@ -1,7 +1,7 @@
 name: Windows setup
 
 on:
-  workflow_dispatch:        # by hand; started on a v* tag it also publishes the release
+  workflow_dispatch:        # by hand: tests, builds, tries the Setup and keeps it as an artifact; on a v* tag it also publishes
 
 permissions:
   contents: write
@@ -20,9 +20,10 @@ jobs:
         run: |
           $v = [regex]::Match((Get-Content widget.py -Raw), 'ClaWus (\d+\.\d+\.\d+)').Groups[1].Value
           if (-not $v) { throw 'no version in widget.py' }
+          if ((Get-Content collectors.py -Raw) -notmatch "(?m)^VERSION = '$([regex]::Escape($v))'") { throw "collectors.py is not $v" }
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") { throw "tag $env:GITHUB_REF_NAME is not v$v" }
           "VERSION=$v" >> $env:GITHUB_ENV
-      - run: python -m pip install -r requirements.txt pyinstaller
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
       - name: Tests
         run: python -X utf8 -m unittest discover -s tests
       - name: Program
@@ -38,6 +39,9 @@ jobs:
           if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress }
           & $nsis /V2 /INPUTCHARSET UTF8 "/DVERSION=$env:VERSION" "/DSOURCE=$PWD\build\dist\ClaWus" "/DOUT=$PWD\ClaWus-Setup-$env:VERSION.exe" installer\ClaWus.nsi
           if ($LASTEXITCODE) { throw 'makensis failed' }
+          $sha = (Get-FileHash "ClaWus-Setup-$env:VERSION.exe").Hash.ToLower()
+          "SHA-256 of ClaWus-Setup-$env:VERSION.exe: $sha"
+          "SHA256=$sha" >> $env:GITHUB_ENV
       - name: Try the setup on this clean computer
         shell: pwsh
         run: installer\try-setup.ps1 "ClaWus-Setup-$env:VERSION.exe"
@@ -54,5 +58,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME "ClaWus-Setup-$env:VERSION.exe" --title "ClaWus $env:VERSION" --notes-file installer/release-notes.md
+          Copy-Item installer\release-notes.md build\notes.md
+          Add-Content build\notes.md "- SHA-256 of the Setup: $env:SHA256"
+          gh release create $env:GITHUB_REF_NAME "ClaWus-Setup-$env:VERSION.exe" --title "ClaWus $env:VERSION" --notes-file build\notes.md
           if ($LASTEXITCODE) { throw 'release failed' }

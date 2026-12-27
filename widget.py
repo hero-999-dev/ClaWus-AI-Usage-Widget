@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.16.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.18.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -16,6 +16,7 @@ import json
 import threading
 import time
 import datetime
+import faulthandler
 import sys
 import traceback
 import webbrowser
@@ -318,7 +319,7 @@ def is_own(key):
 
 # Per-service row-label overrides (services whose real windows differ).
 # third row = a model's own weekly limit where the service has no monthly one
-ROW_LABELS = {'claude': {'month': 'Fable'}, 'antigravity': {'month': 'Argon'},
+ROW_LABELS = {'claude': {'month': 'Fable'}, 'antigravity': {'month': '3P week'},
               'codex': {'month': 'Credits'}}
 WINDOWS = [('h5', '5h'), ('week', 'Weekly'), ('month', 'Monthly')]
 # windows a plan does not have; a live reading for one still shows it
@@ -362,7 +363,8 @@ def reveal(win):
         win.focus_force()       # focus_set alone can leave the window inactive: its first click is lost
 
 # ── Settings ──────────────────────────────────────────────────────────────────
-DEFAULTS = dict(style='Pixel', theme='Dark', cf='Off', startup=False, show='used', alerts=True, icon='all')
+DEFAULTS = dict(style='Pixel', theme='Dark', cf='Off', startup=False, show='used', alerts=True, icon='all',
+                levels=pace.LEVELS, quiet=False, quiet_from=22, quiet_to=8)
 # settings that no longer exist (removed 2026-12-23), left out when an older file is loaded
 OLD_SETTINGS = ('tz_label', 'season')
 
@@ -399,6 +401,11 @@ def load_cfg():
         s['cf'] = DEFAULTS['cf']
     if s['show'] not in ('used', 'left'):
         s['show'] = DEFAULTS['show']
+    levels = s['levels'] if isinstance(s['levels'], (list, tuple)) else ()
+    s['levels'] = [n for n in pace.CHOICES if n in levels] or list(DEFAULTS['levels'])
+    hours = s['quiet_from'], s['quiet_to']
+    if any(type(n) is not int or not 0 <= n < 24 for n in hours) or hours[0] == hours[1]:
+        s['quiet_from'], s['quiet_to'] = DEFAULTS['quiet_from'], DEFAULTS['quiet_to']
     if s.get('lang') not in language.NAMES:
         s['lang'] = language.system()
     language.use(s['lang'])
@@ -566,18 +573,13 @@ def _remote_windows(key, raw):
     if key == 'codex':
         r = raw.get('codex_rl') or {}
         out = {}
-        fetched = r.get('fetched')
-        age_note = None
-        if fetched is not None:
-            age = (unow() - fetched).total_seconds() / 3600
-            if age >= 1:
-                age_note = (f"{age:.0f}h-old" if age < 48
-                            else f"{age / 24:.0f}d-old") + ' snapshot'
         for w in ('h5', 'week'):
             if r.get(w):
                 out[w] = dict(r[w])
-                if age_note:
-                    out[w]['note'] = age_note
+                read = r[w].get('observed') or r.get('fetched')
+                age = (unow() - read).total_seconds() / 3600 if read else 0
+                if age >= 1:
+                    out[w]['note'] = (f"{age:.0f}h-old" if age < 48 else f"{age / 24:.0f}d-old") + ' snapshot'
         if r.get('h5') or r.get('week'):
             for k in ('h5', 'week'):
                 out.setdefault(k, {'na': True, 'note': 'not reported'})
@@ -618,26 +620,31 @@ _SPAN_NAMES = {'h5': '5h', 'week': 'week', 'month': 'month'}
 
 def _limit_id(window):
     """What a limit is, whichever row it stands in. None for a service's plain 5-hour or weekly limit."""
-    scope = window.get('scope') or (window.get('label') or '').lower()
+    scope = window.get('name') or window.get('scope') or (window.get('label') or '').lower()
     return f"{scope}-{window['period']}" if scope and window.get('period') else None
 
 
 def rank_limits(key, windows, meta, observed):
     """(the rows of the card, the limits that have no row). A card has three rows; when a limit without one
-    is nearly used up, it takes the third row, so the card never looks better than the tray icon."""
-    windows = {w: dict(v, observed=observed) for w, v in windows.items()}
+    is nearly used up, it takes the third row, so the card never looks better than the tray icon.
+    observed: when the service was read, for the windows that do not have a time of their own."""
+    def dated(v):
+        return dict(v, observed=office_bridge.stamp(v.get('observed')) or observed)
+
+    def fresh(v):
+        return office_dashboard.is_fresh(v.get('period', 'month'), v['observed'], office_bridge.stamp(v.get('reset')), now)
+    now = time.time() * 1000
+    windows = {w: dated(v) for w, v in windows.items()}
     shown = {_limit_id(v) for v in windows.values()}
     rest = []
     for item in meta.get('scoped') or []:
         if isinstance(item, dict) and item.get('period') in _SPAN_NAMES and _limit_id(item) not in shown:
-            name = _SCOPE_NAMES.get(item['scope'], str(item['scope']).title())
-            rest.append(dict(item, observed=observed, label=f"{name} {_SPAN_NAMES[item['period']]}"
+            name = _SCOPE_NAMES.get(item['scope'], str(item.get('name') or item['scope']).title()[:7])
+            rest.append(dict(dated(item), label=f"{name} {_SPAN_NAMES[item['period']]}"
                              if key == 'antigravity' else name))
-    now = time.time() * 1000
-    live = [r for r in rest if office_dashboard.is_fresh(r['period'], observed, office_bridge.stamp(r.get('reset')), now)]
-    top = max(live, key=lambda r: r['pct'], default=None)
+    top = max(filter(fresh, rest), key=lambda r: r['pct'], default=None)
     third = windows.get('month') or {}
-    if key != 'cursor' and top and top['pct'] >= max(CLOSE, third.get('pct') or 0):
+    if key != 'cursor' and top and top['pct'] >= max(CLOSE, third.get('pct') is not None and fresh(third) and third['pct']):
         rest.remove(top)
         if third.get('pct') is not None:
             rest.append(third)
@@ -817,8 +824,7 @@ class App:
         screens.points_at_100(self._root)
         self._root.withdraw()
         # the exe has no console: an error in a UI callback would vanish without a trace
-        self._root.report_callback_exception = lambda kind, exc, tb: collectors._dbg(
-            f"ui: {kind.__name__} at line {traceback.extract_tb(tb)[-1].lineno}")
+        self._root.report_callback_exception = lambda kind, exc, tb: collectors._dbg(f'ui: {error_place(kind, tb)}')
         self._mk_window_icon()
         self._mk_colors()
         self._mk_popup_window()
@@ -965,6 +971,10 @@ class App:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(lambda _i: tr('Limit alerts'), lambda *_: self._root.after(0, self._on_alerts),
                              checked=lambda _i: bool(self.S.get('alerts', True))),
+            pystray.MenuItem(self._level_title, pystray.Menu(self._level_choices),
+                             enabled=lambda _i: bool(self.S.get('alerts', True))),
+            pystray.MenuItem(self._quiet_title, pystray.Menu(self._quiet_choices),
+                             enabled=lambda _i: bool(self.S.get('alerts', True))),
             pystray.MenuItem(lambda _i: tr('Icon colour follows'), pystray.Menu(self._icon_choices)),
             pystray.MenuItem(lambda _i: tr('Check for updates'),
                              lambda *_: self._root.after(0, lambda: self._look_for_update(asked=True))),
@@ -973,7 +983,70 @@ class App:
             pystray.MenuItem(lambda _i: tr('Quit'), self._quit))
         self._icon = pystray.Icon('clawus', self._tray_image(),
                                   self._ttitle(), menu)
+        self._watch_session(self._icon)
         self._icon.run_detached()
+
+    def _watch_session(self, icon):
+        """Windows tells the icon's window when the user signs out or shuts down, and ends ClaWus after that."""
+        def ends(sure, _flags):
+            if sure:
+                self.ended = None                # said here: the main loop does not come back
+                trace_end('Windows ends the session')
+        if hasattr(icon, '_message_handlers'):
+            # WM_QUERYENDSESSION: pystray's own answer, 0, stands for "do not shut down"
+            icon._message_handlers.update({0x11: lambda *_: 1, 0x16: ends})
+
+    def _level_title(self, _i=None):
+        return f"{tr('Warn at')}: {', '.join(f'{n}%' for n in self.S['levels'])}"
+
+    def _level_choices(self):
+        """The menu of the percentages that give a message; any number of them, at least one."""
+        def item(n):
+            return pystray.MenuItem(f'{n}%', lambda *_: self._root.after(0, self._on_level, n),
+                                    checked=lambda _i: n in self.S['levels'])
+        yield from map(item, pace.CHOICES)
+
+    def _on_level(self, n):
+        levels = [x for x in pace.CHOICES if (x in self.S['levels']) != (x == n)]
+        if levels:                               # the last one stays: "Limit alerts" turns them all off
+            self.S['levels'] = levels
+            self.S['told'] = {}                  # what is above a new level already is no news
+            save_cfg(self.S)
+        if self._icon:
+            self._icon.update_menu()
+
+    def _hour(self, n):
+        return fmt_clock(datetime.time(n), self.S['use24'])
+
+    def _quiet_title(self, _i=None):
+        if not self.S['quiet']:
+            return tr('Quiet hours')
+        return f"{tr('Quiet hours')}: {self._hour(self.S['quiet_from'])}-{self._hour(self.S['quiet_to'])}"
+
+    def _quiet_choices(self):
+        """The menu of the hours without messages: on or off, the first hour and the end."""
+        def hours(name, other):
+            def item(n):
+                return pystray.MenuItem(self._hour(n), lambda *_: self._root.after(0, self._on_quiet, name, n),
+                                        checked=lambda _i: self.S[name] == n, radio=True,
+                                        enabled=lambda _i: self.S[other] != n)
+            return pystray.Menu(*map(item, range(24)))
+        yield pystray.MenuItem(tr('On'), lambda *_: self._root.after(0, self._on_quiet),
+                               checked=lambda _i: self.S['quiet'])
+        yield pystray.MenuItem(f"{tr('From')}: {self._hour(self.S['quiet_from'])}", hours('quiet_from', 'quiet_to'))
+        yield pystray.MenuItem(f"{tr('Until')}: {self._hour(self.S['quiet_to'])}", hours('quiet_to', 'quiet_from'))
+
+    def _on_quiet(self, name=None, hour=None):
+        """Turn the quiet hours on or off, or choose an hour, which turns them on."""
+        if name:
+            self.S[name] = hour
+        self.S['quiet'] = bool(name) or not self.S['quiet']
+        save_cfg(self.S)
+        if self._icon:
+            self._icon.update_menu()
+
+    def _is_quiet(self):
+        return bool(self.S['quiet']) and pace.is_quiet(lnow(self.S['tz_off']).hour, self.S['quiet_from'], self.S['quiet_to'])
 
     def _icon_choices(self):
         """The menu of whose limits colour the tray icon: every service, or one."""
@@ -1056,8 +1129,11 @@ class App:
         self._root.after(0, self._toggle)
 
     def _tray_refresh(self, *_): self._root.after(0, self._check_again)
+    ended = 'window closed'       # why the main loop came to its end, for the log
+
     def _quit(self, *_): self._root.after(0, self._do_quit)
-    def _do_quit(self):
+    def _do_quit(self, why='quit'):
+        self.ended = why
         if self._icon:
             self._icon.stop()
         self._root.destroy()
@@ -1453,7 +1529,9 @@ class App:
         win.overrideredirect(True)
         win.attributes('-topmost', True)
         found = collectors.installed()
-        rows = [(SERVICES[k]['name'], '' if is_own(k) else tr({'login': 'found', 'program': 'not signed in'}.get(found.get(k), 'by hand')),
+        notes = {'login': 'found', 'program': 'not signed in', None: 'by hand'}
+        rows = [(SERVICES[k]['name'], '' if is_own(k) else
+                 tr('needs agy' if k == 'antigravity' and found.get(k) == 'program' else notes[found.get(k)]),
                  lambda k=k: self._add_service(k) if is_own(k) or k in found else self._open_config(k, adding=True))
                 for k in sorted(self._hidden(), key=lambda k: ('login', 'program').index(found[k]) if k in found else 2)]
         if len(SERVICES) < MAX_SERVICES:
@@ -1667,8 +1745,9 @@ class App:
          'The sign-ins and logs of the AI tools you use here. From the logs ClaWus takes only token counts, '
          'limits, times and model names.'),
         ('Asked over the internet',
-         'Anthropic, OpenAI, Mistral, Cursor and Google are asked for your usage, each with your own sign-in '
-         'for it. GitHub is asked once a day for a new version.'),
+         'Anthropic, Mistral and Cursor are asked for your usage with your own sign-in. Codex and Antigravity are '
+         'read through their own programs, which ask OpenAI and Google. GitHub is asked after the start and then '
+         'once a day for a new version.'),
         ('Shared on this computer',
          'A small file for Pixel AI Orchestra with percentages, model names and daily token counts. '
          'It stays on this computer.'),
@@ -2211,6 +2290,7 @@ class App:
                 time.sleep(30)
                 n += 1
                 try:
+                    trim_fault()
                     self._root.after(0, self._tick)
                     # soon after the start, then daily; hourly while GitHub does not answer
                     if n % 2880 == 1 or n % 120 == 1 and self._check_failed:
@@ -2369,10 +2449,12 @@ class App:
                 key, self.S, unow(), lnow(self.S['tz_off']), {period: item})[period])
 
     def _alert(self):
-        """Say once when a limit gets close, and when it is available again."""
+        """Say once when a limit gets close, and when it is available again. In the quiet hours a warning
+        waits: the first reading after them gives it, if the limit is still that full."""
         told = self.S.setdefault('told', {})
         before, lines, left = copy.deepcopy(told), [], self.S.get('show') == 'left'
         now_l = lnow(self.S['tz_off'])
+        quiet = self.S.get('alerts', True) and self._is_quiet()
         for key, cfg in self.S['services'].items():
             if not cfg.get('enabled', True) or cfg['mode'] != 'auto':
                 told.pop(key, None)              # a later reading starts afresh
@@ -2381,8 +2463,11 @@ class App:
                 if d.get('na') or d.get('stale') or d.get('pct') is None:
                     continue
                 pct, mine = d['pct'], told.setdefault(key, {})
-                mine[w], news = pace.alert(mine.get(w), pct)
-                if not news:
+                level, news = pace.alert(mine.get(w), pct, self.S['levels'])
+                if quiet and news and news != 'renewed':
+                    continue                     # not told yet
+                mine[w] = level
+                if quiet or not news:
                     continue
                 amount = tr('{}% left', round(max(0, 100 - pct))) if left else tr('{}% used', round(pct))
                 line = f"{SERVICES[key]['name']} {name}: "
@@ -2441,7 +2526,7 @@ class App:
         if info:
             self._update = info
             self._show_update()
-            if answer or self.S.get('told_version') != info['version']:
+            if answer or self.S.get('told_version') != info['version'] and not self._is_quiet():
                 self.S['told_version'] = info['version']
                 save_cfg(self.S)
                 self._notify(tr('ClaWus {} is available. Open ClaWus and press Update.', info['version']))
@@ -2470,7 +2555,7 @@ class App:
         def work():
             try:
                 updater.start(updater.download(info))
-                self._root.after(0, self._do_quit)
+                self._root.after(0, self._do_quit, 'update')
             except Exception as exc:
                 collectors._dbg('update: ' + type(exc).__name__)
                 self._root.after(0, failed)
@@ -2678,8 +2763,67 @@ def claim_single():
     return handle or 0
 
 
-if __name__ == '__main__':
+# ── Trace of a stop ───────────────────────────────────────────────────────────
+FAULT_MAX = 64 * 1024               # bytes
+_fault = None                       # the open clawus-fault.log: a crash inside Python or Tk writes to it
+
+
+def error_place(kind, tb):
+    """An error's type and where it happened, innermost first. Never its text, which can hold a path."""
+    calls = [f'{Path(frame.f_code.co_filename).name}:{line}' for frame, line in traceback.walk_tb(tb)]
+    return f"{kind.__name__} at {' < '.join(calls[:-4:-1]) or '-'}"
+
+
+def trace_errors():
+    """Write every error that nothing caught to the log. The exe has no console that would show it."""
+    def failed(kind, exc, tb):
+        collectors._dbg(f'main: {error_place(kind, tb)}')
+        sys.__excepthook__(kind, exc, tb)
+
+    def thread_failed(args):
+        if args.exc_type is not SystemExit:
+            collectors._dbg(f'thread: {error_place(args.exc_type, args.exc_traceback)}')
+        threading.__excepthook__(args)
+    sys.excepthook, threading.excepthook = failed, thread_failed
+
+
+def trace_start():
+    global _fault
+    how = f"start: ClaWus {collectors.VERSION}, {'program' if getattr(sys, 'frozen', False) else 'source'}"
+    collectors._dbg(how)
+    try:
+        _fault = open(HERE / 'clawus-fault.log', 'a+b', buffering=0)
+        trim_fault()
+        _fault.write(f'{datetime.datetime.now(datetime.timezone.utc).isoformat()} {how}\n'.encode())
+        faulthandler.enable(_fault)
+    except OSError as exc:
+        collectors._dbg('fault log: ' + type(exc).__name__)
+
+
+def trim_fault():
+    """Windows errors that a library handles itself are written down too, so the file can grow while ClaWus runs."""
+    try:
+        if _fault:
+            collectors.shorten(_fault, FAULT_MAX)
+    except (OSError, ValueError):
+        pass
+
+
+def trace_end(why):
+    collectors._dbg('exit: ' + why)
+    threading.excepthook = threading.__excepthook__      # a reader that is still busy fails without its window
+
+
+def main():
+    trace_errors()
     screens.per_monitor()
     single = claim_single()
-    if single is not None:
-        App(single)
+    if single is not None:                       # a second start only opens the popup of the first: no trace
+        trace_start()
+        app = App(single)
+        if app.ended:
+            trace_end(app.ended)
+
+
+if __name__ == '__main__':
+    main()

@@ -13,7 +13,7 @@ import office_bridge as b
 class Quotas(unittest.TestCase):
     def setUp(self):
         c._mistral_cache.update(at=0, data=None)
-        c._antigravity_cache.update(at=0,data=None,plan=None)
+        c._antigravity_cache.update(at=0,data=None)
 
     def tearDown(self):
         self.setUp()
@@ -49,11 +49,10 @@ class Quotas(unittest.TestCase):
 
     def test_cli_wins_and_caches(self):
         with patch.object(c,'_agy_cli_usage',return_value=c.agy_buckets(self.agy())) as usage,\
-             patch.object(c,'_antigravity_credential') as legacy:
+             patch.object(c,'_agy_binary',return_value='agy'):
             self.assertEqual(c.antigravity_usage()['h5']['pct'],84)
             self.assertEqual(c.antigravity_usage()['h5']['pct'],84)
             self.assertEqual(usage.call_count,1)
-            legacy.assert_not_called()
 
     def test_a_failed_mistral_keeps_the_last_reading(self):
         good={'month':dict(pct=40.0,reset=None,pool=None),'na':['h5','week']}
@@ -75,7 +74,7 @@ class Quotas(unittest.TestCase):
         import time
         good=c.agy_buckets(self.agy())
         with patch.object(c,'_agy_cli_usage',side_effect=[good,None,None,None]),\
-             patch.object(c,'_antigravity_credential',return_value=None):
+             patch.object(c,'_agy_binary',return_value='agy'):
             c.antigravity_usage()
             read=c.measured_at()['google']
             c.forget()
@@ -86,6 +85,18 @@ class Quotas(unittest.TestCase):
             c._antigravity_cache.update(at=0.0,ok=time.time()-4000)
             self.assertIsNone(c.antigravity_usage())
         c._antigravity_cache.update(at=0.0,ok=0.0,data=None)
+
+    def test_without_agy_the_card_says_so_and_nothing_is_asked(self):
+        old=b.make_snapshot({'antigravity_remote':c.agy_buckets(self.agy())})
+        with patch.object(c,'_agy_binary',return_value=None),patch.object(c,'_urlopen') as http,\
+             patch.object(c,'_run') as run,patch.object(c,'_antigravity_credential',return_value={'refresh_token':'r'}):
+            data=c.antigravity_usage()
+        http.assert_not_called()
+        run.assert_not_called()
+        self.assertEqual([(data[w]['na'],data[w]['note']) for w in b.PERIODS],[(True,'needs agy')]*3)
+        new=b.make_snapshot({'antigravity_remote':data})
+        self.assertEqual(new['providers']['google'],{'status':'missing','windows':[]})
+        self.assertEqual(len(b.merge(old,new)['providers']['google']['windows']),4)     # the last reading stays in the feed
 
     def test_vibe_all_three_periods(self):
         d={'vibe_budget':{'initial_budget':125,'usage_percentage':'13.5','reset_at':'2027-01-01T04:00:00Z',

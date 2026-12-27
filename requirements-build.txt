@@ -1,0 +1,7 @@
+# to build ClaWus.exe, on top of requirements.txt
+pyinstaller==6.20.0
+pyinstaller-hooks-contrib==2026.5
+altgraph==0.17.5
+packaging==26.3
+pefile==2024.8.26
+setuptools==82.0.1

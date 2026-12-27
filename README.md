@@ -1,4 +1,4 @@
-# ClaWus 2.16.0
+# ClaWus 2.18.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window.
 
@@ -19,7 +19,7 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 ## What it does
 
 - Shows the used percentage and the reset time of every limit.
-- Sends a Windows message when a limit passes 80% and 95%, and when it is available again.
+- Sends a Windows message when a limit passes 80% and 95%, or the levels you choose, and when it is available again. Quiet hours keep ClaWus silent.
 - Shows whether you use a limit faster than its time passes.
 - Shows how many tokens Claude Code, Codex and Mistral Vibe used per day, and Antigravity and Cursor when you use them through Pixel AI Orchestra.
 - Finds the services that are signed in on your computer.
@@ -27,13 +27,15 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 
 **Cursor:** newer versions of Cursor lock their sign-in, so ClaWus cannot read the usage. The card says so, and you can enter the numbers by hand. With an older sign-in the monthly usage is read.
 
+**Antigravity:** ClaWus reads its limits only through Antigravity's own command-line program, `agy`. Without it the card says **needs agy**, and you can enter the numbers by hand.
+
 ## Install
 
 1. Download `ClaWus-Setup-<version>.exe` from the [latest release](https://github.com/hero-999-dev/ClaWus-AI-Usage-Widget/releases/latest) and run it. You do not need administrator rights.
 2. Windows may show a warning, because the program is not code-signed. Choose **More info**, then **Run anyway**.
 3. Click the ClaWus icon next to the clock.
 
-A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settings, Apps. This also removes its settings.
+A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settings, Apps. This also removes its settings. If there is a token history, the uninstaller asks whether to keep it. A silent uninstall (`/S`) does not ask and deletes it.
 
 ## Use it
 
@@ -41,6 +43,7 @@ A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settin
 - **Colours:** a bar turns yellow at 70% and red at 90%.
 - **White line:** it shows how much of the time has passed. If the bar is past the line, you are using the limit faster than the time passes. Rest the mouse on a bar to read this in words.
 - **Icon colour:** the tray icon flows from green over yellow (70%) to red (90%) as a limit fills up. It follows the fullest limit of all services. To follow one service, right-click the icon, open **Icon colour follows** and choose it. Grey means there is no current reading.
+- **Messages:** right-click the tray icon. Under **Warn at** tick the percentages that give a message, from 50% to 95%. Under **Quiet hours** choose from when until when ClaWus stays silent. If a limit passes a level in that time, the message comes afterwards, as long as the limit is still that full. A message that a limit is available again is not sent later.
 - **Used or Left:** the switch at the bottom changes between the used and the remaining percentage.
 - **Token usage:** click **Token usage** to see a chart in the place of the limits, and **Limits** to go back. Choose today, the last 7, 10, 15, 30, 60 or 90 days, or all time. Today is shown hour by hour, over 24 hours; a Mistral Vibe session counts in the hour it began. All time goes back as far as the logs on your computer; when it is long, a bar stands for a week. Each service has its company's colour. Point at a day to read its numbers. The first count can take a few minutes if you have many logs. Cursor and Antigravity keep no counts on your computer. If you use them through Pixel AI Orchestra, the chart shows that use; what you do in their own apps is missing. Orchestra's calls to Claude and Codex are counted too.
 - **Look:** choose one of six themes, a colour filter, and the Classic or Pixel style.
@@ -51,7 +54,7 @@ A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settin
 
 The first start shows what ClaWus reads, whom it asks and what it never sends. To read it again, right-click the tray icon and choose **What ClaWus reads**.
 
-ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number. The token chart is counted from the logs on your computer and from Pixel AI Orchestra's records, if you have it; ClaWus keeps only the numbers, no text. If Pixel AI Orchestra is on the computer, ClaWus passes the token totals per day on to it.
+ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are, and ClaWus renews none of them. It asks Anthropic, Mistral and Cursor itself. Codex is read through its own program or from its session files, Antigravity only through its own program, `agy`. ClaWus does not contact OpenAI or Google itself. It looks at the stored Codex login only to find the service, and at both stored logins to notice a change of account. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number. The token chart is counted from the logs on your computer and from Pixel AI Orchestra's records, if you have it; ClaWus keeps only the numbers, no text. If Pixel AI Orchestra is on the computer, ClaWus passes the token totals per day on to it.
 
 ## Help
 
@@ -65,10 +68,10 @@ Something does not work? [Open an issue](https://github.com/hero-999-dev/ClaWus-
 | Subscription | Preferred reading | Interpretation |
 |---|---|---|
 | Claude | Usage service and last successful cached observation | Five-hour and weekly windows plus the model-specific weekly window if supplied. Added credits are separate. |
-| Codex | Latest local rate-limit event | The reported duration identifies each window. A weekly-only primary stays weekly. The credit balance is separate. |
+| Codex | Live answer of the installed Codex program; the latest rate-limit record in its session files is the fallback | The reported duration identifies each window. A weekly-only primary stays weekly. The credit balance is separate. |
 | Cursor | Active CLI login, or a supported legacy editor session if no CLI login exists | Grok shares this account. Monthly Auto, API and Total usage. Only Total has the included USD pool. A dash means no reading. |
 | Mistral Vibe | Read-only budget and subscription calls | Mistral 4 and GLM 5.3 through Vibe share this pool. Spend stays in the service currency. No completion is sent to measure limits. |
-| Antigravity | Local `agy usage --json` and model quota fallback | Separate Gemini and third-party scopes, including both five-hour and weekly windows where available. |
+| Antigravity | Local `agy usage --json`, nothing else. If it fails, the last answer stays for up to an hour. | Separate Gemini and third-party scopes, including both five-hour and weekly windows where available. |
 
 Cursor preserves renewal times down to the millisecond. The widget rejects invalid numbers that would otherwise round to zero. The exported USD amount retains fractional cents when supplied.
 
@@ -98,6 +101,8 @@ ClaWus notices a new sign-in, a sign-out or a reinstall by itself within about t
 - A single scan runs at a time. Provider results can reach Pixel AI Orchestra while other providers are still being read. A settings change invalidates in-flight results from the previous configuration.
 - On Claude 401 or 429 responses, allow ten minutes before the next request. The program never creates a chat to obtain quota headers.
 - Provider credentials stay in their respective local stores or the Windows credential store. Keep private settings, snapshots, logs and meter files outside version control.
+- An answer that ClaWus does not recognise does not replace a good reading. Claude and the live answer of Codex are judged window by window, and a kept window keeps its own time. Cursor and Mistral are judged as a whole. ClaWus then waits two minutes before it asks Claude again, and five minutes for the others. The log names the reason once, without any value from the answer.
+- The log gets one line at every start and one at every normal end with its cause. Apart from the first one, a start without an end before it means that ClaWus was stopped from outside or crashed. The log holds the type of an error, for an unexpected one also its place in the code, never its text.
 - Providers can change their quota formats. A local CLI, a signed-in billing dashboard and an API key represent different kinds of access. Billing windows cannot always be attributed exactly to one Orchestra task.
 
 ### Screens and scaling
@@ -125,7 +130,10 @@ ClaWus asks GitHub for a newer release half a minute after its start and then da
 | `settings.json` | Local preferences, schema 5 |
 | `clawus-claude-snapshot.json` | Last successful Claude reading |
 | `clawus-tokens.db` | Token counts per answer: numbers, times and hashes, no text |
-| `clawus-debug.log` | Short diagnostics |
+| `clawus-tokens-damaged-*.db` | The newest damaged token database, set aside; the tokens are then counted again from the logs |
+| `clawus-debug.log` | Short diagnostics, at most 256 KB |
+| `clawus-fault.log` | What Python writes down when the program crashes, cut back when it passes 64 KB. It can hold paths of program files. |
+| `requirements.txt`, `requirements-build.txt` | The packages of the program and of the build, with fixed versions |
 | `tests` | Offline fixtures with fake data and an unmapped Tk test window |
 | `installer/ClaWus.nsi` | The Windows setup program (NSIS) |
 | `.github/workflows/release.yml` | Started by hand: tests, builds and tries the setup; on a `v*` tag it also publishes the release |
@@ -142,9 +150,10 @@ pythonw widget.py
 python -X utf8 -W error::ResourceWarning -m unittest discover -s tests -v
 ```
 
-Only one ClaWus runs at a time; starting it again opens the popup. Start with Windows updates the current user's Run entry only when changed. To prepare a separate executable, install PyInstaller and run this in the source folder.
+Only one ClaWus runs at a time; starting it again opens the popup. Start with Windows updates the current user's Run entry only when changed. To prepare a separate executable, run this in the source folder. The first line installs the build tools in the fixed versions that GitHub uses too.
 
 ```powershell
+python -m pip install -r requirements.txt -r requirements-build.txt
 python version_info.py $env:TEMP\clawus-build\version.txt
 python -m PyInstaller --noconfirm --onedir --windowed --name ClaWus --icon "$PWD\logo.ico" `
   --version-file $env:TEMP\clawus-build\version.txt `

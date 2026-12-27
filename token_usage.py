@@ -6,7 +6,9 @@ counts stay when a tool deletes its old logs. Antigravity and Cursor keep no cou
 Pixel AI Orchestra runs Claude Code and Codex without a session log: those counts come from Orchestra's
 records of the calls it made. Orchestra in turn gets the totals of every service (share). What is
 kept (clawus-tokens.db beside the program): a hash per answer, its time and three numbers. No text, no
-project names, no paths. Nothing is estimated: a tool without counts in its logs is left out.
+project names, no paths. Nothing is estimated: a tool without counts in its logs is left out. A damaged
+file is not thrown away, it may hold counts whose logs are gone: the newest one stays as
+clawus-tokens-damaged-<date>.db.
 
 The counting runs in a process of its own ("--count-tokens"): inside ClaWus it made every click wait.
 """
@@ -218,6 +220,22 @@ def share(store, filename=None):
     return office_bridge.publish_tokens({'at': int(at * 1000), **summary(days)}, filename)
 
 
+def _set_aside(path):
+    """Rename a damaged database, its unfinished write too, and delete the older such copies. Raises OSError."""
+    copy = path.with_name(f'{path.stem}-damaged-{time.strftime("%Y%m%d-%H%M%S")}{path.suffix}')
+    path.rename(copy)
+    journal = Path(f'{path}-journal')
+    if journal.exists():
+        journal.rename(f'{copy}-journal')
+    collectors._dbg(f'tokens: damaged database kept as {copy.name}')
+    for old in path.parent.glob(f'{path.stem}-damaged-*'):
+        if not old.name.startswith(copy.name):
+            try:
+                old.unlink()
+            except OSError:                                     # in use: the next time
+                pass
+
+
 def work(path, parent=None):
     """The counting process. 0 when all logs were read. Ends together with ClaWus."""
     if parent and os.name == 'nt':
@@ -234,9 +252,8 @@ def work(path, parent=None):
         except sqlite3.DatabaseError as exc:
             if isinstance(exc, sqlite3.OperationalError):       # locked, disk full: the file is fine
                 raise
-            for end in ('', '-journal'):                        # damaged: count again from the logs
-                Path(str(path) + end).unlink(missing_ok=True)
-            Counter(path).read()
+            _set_aside(Path(path))
+            Counter(path).read()                                # again from the logs
         return 0
     except Exception as exc:
         collectors._dbg(f'tokens failed: {type(exc).__name__}')

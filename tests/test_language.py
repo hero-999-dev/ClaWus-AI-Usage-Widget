@@ -50,6 +50,17 @@ class LanguageTests(unittest.TestCase):
         shown = [*widget.SETTING_HELP.values(), *widget.FILTERS, *(label for _w, label in widget.WINDOWS)]
         self.assertEqual([t for t in shown if t not in language.TEXT], [])
 
+    def test_every_remark_on_a_reading_is_translated(self):
+        remarks = set()
+        for name in ('widget.py', 'collectors.py'):
+            for node in ast.walk(ast.parse((HERE / name).read_text(encoding='utf-8'))):
+                pairs = (zip(node.keys, node.values) if isinstance(node, ast.Dict) else
+                         ((ast.Constant(k.arg), k.value) for k in node.keywords) if isinstance(node, ast.Call) else ())
+                remarks |= {v.value for k, v in pairs if getattr(k, 'value', '') == 'note'
+                            and isinstance(v, ast.Constant) and isinstance(v.value, str)}
+        self.assertIn('needs agy', remarks)
+        self.assertEqual(remarks - set(language.TEXT), set())
+
     def test_remarks_with_numbers(self):
         language.use('tr')
         for english, turkish in (('read 5m ago', '5 dk önce okundu'), ('3h-old snapshot', '3 sa önceki veri'),
@@ -77,7 +88,7 @@ class ReaderTests(unittest.TestCase):
 
     def test_agy_is_asked_once_more_after_a_time_out(self):
         late = subprocess.TimeoutExpired('agy', 20)
-        with patch('shutil.which', return_value=sys.executable), patch.object(collectors, '_dbg') as said, \
+        with patch.object(collectors, '_agy_binary', return_value=sys.executable), patch.object(collectors, '_dbg') as said, \
                 patch.object(collectors, 'agy_buckets', return_value={'week': {}}):
             with patch.object(collectors, '_run', side_effect=[late, (json.dumps({}).encode(), 0)]):
                 self.assertEqual(collectors._agy_cli_usage(), {'week': {}})

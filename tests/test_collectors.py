@@ -232,59 +232,6 @@ class ClaudeFableAndCredit(Base):
         self.assertEqual(collectors._claude_credit(api), '+€12.34')
 
 
-class Antigravity(Base):
-    @mock.patch.object(collectors, '_agy_cli_usage', return_value=None)
-    def test_three_quota_groups(self, _cli):
-        models = {
-            'gemini-3.8-flash-high': {'modelProvider': 'MODEL_PROVIDER_GOOGLE', 'quotaInfo': {
-                'remainingFraction': 0.75, 'resetTime': '2026-11-14T17:13:11Z'}},
-            'gemini-4-hydrogen-low': {'modelProvider': 'MODEL_PROVIDER_GOOGLE', 'quotaInfo': {
-                'remainingFraction': 1, 'resetTime': '2026-11-14T17:13:11Z'}},
-            'gemini-4-argon-medium': {'modelProvider': 'MODEL_PROVIDER_GOOGLE', 'quotaInfo': {
-                'remainingFraction': 1, 'resetTime': '2026-11-21T12:13:11Z'}},
-            'claude-opus-5-5-high': {'modelProvider': 'MODEL_PROVIDER_ANTHROPIC', 'quotaInfo': {
-                'remainingFraction': 0.4807164, 'resetTime': '2026-11-16T13:35:09Z'}},
-            'chat_20706': {'modelProvider': 'MODEL_PROVIDER_GOOGLE',
-                           'quotaInfo': {'remainingFraction': 1}},
-            'gemini-4-carbon-disabled': {'quotaInfo': None}}
-        resp = mock.MagicMock()
-        resp.__enter__.return_value.read.return_value = json.dumps({'models': models}).encode()
-        collectors._antigravity_cache.update(at=0.0, data=None, plan=None)
-        with mock.patch.object(collectors, '_antigravity_credential',
-                               return_value={'refresh_token': 'r'}), \
-                mock.patch.object(collectors, '_antigravity_access', return_value='a'), \
-                mock.patch.object(collectors, '_antigravity_plan', return_value='Pro'), \
-                mock.patch.object(collectors, '_urlopen', return_value=resp):
-            res = collectors.antigravity_usage()
-        collectors._antigravity_cache.update(at=0.0, data=None, plan=None)
-        self.assertEqual(res['plan'], 'Pro')
-        self.assertAlmostEqual(res['h5']['pct'], 25.0)               # most-used Gemini model
-        self.assertEqual(res['h5']['reset'], '2026-11-14T17:13:11Z')
-        self.assertAlmostEqual(res['week']['pct'], 51.92836, places=3)
-        self.assertEqual(res['month']['label'], 'Argon')
-        self.assertEqual(res['month']['period'], 'week')
-        self.assertIsNone(res['month']['reset'])                    # unused: no clock yet
-        self.assertEqual(res['month']['note'], 'starts with next use')
-        self.assertEqual(res['na'], [])
-
-
-class AntigravityPlan(unittest.TestCase):
-    def _plan(self, answer):
-        collectors._antigravity_cache.update(plan=None, plan_at=0)
-        resp = mock.MagicMock()
-        resp.__enter__.return_value.read.return_value = json.dumps(answer).encode()
-        with mock.patch.object(collectors, '_urlopen', return_value=resp):
-            plan = collectors._antigravity_plan('a', time.time())
-        collectors._antigravity_cache.update(plan=None, plan_at=0)
-        return plan
-
-    def test_paid_tier_wins_over_current_tier(self):
-        self.assertEqual(self._plan({'currentTier': {'id': 'free-tier'},
-                                     'paidTier': {'id': 'g1-pro-tier'}}), 'Pro')
-        self.assertEqual(self._plan({'paidTier': {'id': 'g1-ultra-tier'}}), 'Ultra')
-        self.assertEqual(self._plan({'currentTier': {'id': 'free-tier'}}), 'Free')
-
-
 class CursorAndMistral(Base):
     def test_cursor_401_reports_signed_out(self):
         collectors._cursor_cache.update(at=0.0, data=None)

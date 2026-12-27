@@ -2,6 +2,14 @@ Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop sho
 
 - The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity) and shows a card for each. **Add** brings in the others, by hand if need be.
 - Cursor: newer versions of Cursor lock their sign-in, so ClaWus cannot read the usage. The card says so, and you can enter the numbers by hand.
+- New in 2.18.0: choose when you are warned. Right-click the tray icon, open **Warn at** and tick any of 50%, 60%, 70%, 80%, 90% and 95%.
+- New in 2.18.0: **Quiet hours** in the same menu. ClaWus sends no message in that time. A warning comes afterwards, if the limit is still that full.
+- Changed in 2.18.0: Antigravity now needs its own program, **agy**. ClaWus reads the limits only through it, does not contact Google itself and no longer renews a Google login. Without agy the card says **needs agy**, and you can enter the numbers by hand.
+- Changed in 2.18.0: uninstalling asks whether to keep your token history. A silent uninstall deletes it.
+- Fixed in 2.18.0: when a service sends an answer ClaWus does not understand, your last reading stays on the card for a while instead of being lost.
+- Fixed in 2.18.0: an old reading no longer hides a fresh limit that is nearly used up.
+- Fixed in 2.18.0: a damaged token history is set aside, not deleted. ClaWus then counts again from your logs.
+- New in 2.18.0: if ClaWus stops by itself, its log files now help to find the cause. They stay on your computer.
 - New in 2.16.0: the first start shows what ClaWus reads on your computer, whom it asks over the internet and what it never sends. You find the same text in the right-click menu of the tray icon, **What ClaWus reads**.
 - New in 2.15.0: **Today** in the token chart shows the tokens of the day hour by hour, over 24 hours.
 - New in 2.15.0: the token chart also counts the Claude and Codex calls that Pixel AI Orchestra makes. Orchestra in turn gets the token totals of this computer from ClaWus.
@@ -34,4 +42,5 @@ Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop sho
 - Since 2.7.2: Windows shows the name ClaWus in alerts and Task Manager.
 - Since 2.7.1: a message at 80% and 95% of a limit and when it is available again, an estimate of when a limit runs out, and an **Update** button for later versions.
 - A newer Setup updates in place and keeps your settings.
+- The Setup is built on GitHub from the public source code. Its SHA-256 is at the end of these notes.
 - Windows 10 or 11, 64-bit. The program is not code-signed: if SmartScreen warns, choose More info, Run anyway.

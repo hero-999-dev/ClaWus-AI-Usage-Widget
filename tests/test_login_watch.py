@@ -74,6 +74,24 @@ class LoginWatch(unittest.TestCase):
             self.assertIsNone(collectors._agy_cli_usage())
         self.assertEqual(Path(run.call_args.args[0][0]), agy)
 
+    def test_an_antigravity_login_counts_only_with_agy(self):
+        app = self.home / 'local' / 'Programs' / 'antigravity' / 'Antigravity.exe'
+        agy = self.home / '.local' / 'bin' / ('agy.exe' if os.name == 'nt' else 'agy')
+        with patch.object(collectors, 'program_dirs', return_value=[]), \
+                patch.dict(os.environ, {'LOCALAPPDATA': str(self.home / 'local'), 'CODEX_HOME': str(self.home / '.codex')}), \
+                patch.object(collectors, '_antigravity_credential', return_value={'refresh_token': 'one'}) as login:
+            self.assertIsNone(collectors.login_state()['antigravity'])
+            self.assertEqual(collectors.installed(), {})
+            app.parent.mkdir(parents=True)
+            app.touch()
+            self.assertEqual(collectors.installed(), {'antigravity': 'program'})
+            agy.parent.mkdir(parents=True)
+            agy.touch()
+            self.assertEqual(collectors.installed(), {'antigravity': 'login'})
+            first = collectors.login_state()['antigravity']
+            login.return_value = {'refresh_token': 'two'}                   # another account
+            self.assertNotIn(collectors.login_state()['antigravity'], (None, first))
+
     def test_program_dirs_are_absolute(self):
         with patch.object(os, 'get_exec_path', return_value=['', '.', 'tools', str(self.home)]):
             dirs = collectors.program_dirs()

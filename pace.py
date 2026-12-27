@@ -4,7 +4,8 @@ import datetime
 
 from language import tr
 
-LEVELS = (80, 95)            # percent used that are announced
+LEVELS = (80, 95)            # percent used that are announced, unless the user chose others
+CHOICES = (50, 60, 70, 80, 90, 95)
 RENEWED = 10                 # points below the lowest level that count as available again
 
 
@@ -36,15 +37,20 @@ def pace(period, pct, reset, now):
     return passed, out if out < reset else None
 
 
-def alert(told, pct):
+def is_quiet(hour, start, end):
+    """Whether `hour` lies in the quiet hours from `start` up to `end` (full hours, over midnight too)."""
+    return start <= hour < end if start < end else hour >= start or hour < end
+
+
+def alert(told, pct, levels=LEVELS):
     """(level to remember, what to announce). `told` is the level announced before, None at the first
     reading: that one is only remembered. What: a level, 'renewed' or None."""
-    level = max((n for n in LEVELS if pct >= n), default=0)
+    level = max((n for n in levels if pct >= n), default=0)
     if told is None:
         return level, None
     if level > told:
         return level, level
-    if told and pct <= LEVELS[0] - RENEWED:
+    if told and pct <= min(levels) - RENEWED:
         return 0, 'renewed'
     if level and pct <= told - RENEWED:
         return level, None

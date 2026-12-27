@@ -22,7 +22,7 @@ import token_usage
 import widget
 
 NOW = datetime.now(timezone.utc)
-TODAY = date.today().isoformat()
+TODAY = NOW.astimezone().date().isoformat()
 
 
 def stamp(at=NOW):
@@ -129,7 +129,8 @@ class Counts(Home):
         self.put(self.LOG, claude('m1', 1, 1, at=at(5)) + claude('m2', 2, 2, at=at(59)) + claude('m3', 3, 3, at=at(60))
                  + claude('m4', 4, 4, at=at(-1)))
         self.store.read()
-        self.assertEqual(self.store.hours, {TODAY + 'T00:00:00': {'claude': (23, 0, 3)}, TODAY + 'T01:00:00': {'claude': (13, 0, 3)}})
+        day = midnight.date().isoformat()
+        self.assertEqual(self.store.hours, {day + 'T00:00:00': {'claude': (23, 0, 3)}, day + 'T01:00:00': {'claude': (13, 0, 3)}})
         shown = token_usage.Store()
         shown._look(self.store.path)
         self.assertEqual((shown.days, shown.hours), (self.store.days, self.store.hours))
@@ -172,7 +173,7 @@ class Counts(Home):
     def test_mistral_sessions(self):
         name = '.vibe/logs/s/listing-summary.json'
         def session(out):
-            return json.dumps({'entry': {'session': {'id': 's1', 'createdAt': time.time() * 1000, 'tokenUsage': {
+            return json.dumps({'entry': {'session': {'id': 's1', 'createdAt': NOW.timestamp() * 1000, 'tokenUsage': {
                 'inputTokens': 50, 'cachedInputTokens': 20, 'outputTokens': out}}}})
         self.put(name, session(5))
         self.assertEqual(self.today('mistral'), (30, 20, 5))
@@ -185,7 +186,7 @@ class Counts(Home):
         path = self.put(f'AppData/Roaming/{name}/pixel-office/office.sqlite', '')
         db = sqlite3.connect(path)
         db.execute('CREATE TABLE attempts(id TEXT PRIMARY KEY, mode TEXT, at INTEGER, ended INTEGER, pool TEXT, data TEXT)')
-        now = int(time.time() * 1000)
+        now = int(NOW.timestamp() * 1000)
         for key, pool, mode, ended, source in rows:
             db.execute('INSERT INTO attempts VALUES(?,?,?,?,?,?)', (key, mode, now, now if ended else None, pool, json.dumps(
                 {'label': 'secret', 'meter': {'source': source, 'in': 50, 'cached': 20, 'out': 5}})))
@@ -269,6 +270,55 @@ class Counts(Home):
         self.store.path.write_bytes(b'not a database' * 100)
         self.assertEqual(token_usage.work(self.store.path), 0)
         self.assertEqual(self.today(), (11, 0, 1))
+
+    def test_a_damaged_database_is_set_aside(self):
+        self.put(self.LOG, claude('m1', 1, 1))
+        path = self.home / 'clawus-tokens.db'
+        old = self.put('clawus-tokens-damaged-20260101-000000.db', 'old')
+        old_journal = self.put(old.name + '-journal', 'old')
+        path.write_bytes(b'not a database' * 100)
+        logged = []
+        with patch.object(collectors, '_dbg', logged.append):
+            self.assertEqual(token_usage.work(str(path)), 0)
+        [copy] = self.home.glob('clawus-tokens-damaged-*')
+        self.assertRegex(copy.name, r'^clawus-tokens-damaged-\d{8}-\d{6}\.db$')
+        self.assertEqual(copy.read_bytes(), b'not a database' * 100)
+        self.assertFalse(old.exists() or old_journal.exists())
+        self.assertEqual(logged, [f'tokens: damaged database kept as {copy.name}'])
+        self.store.path = path
+        self.assertEqual(self.today(), (11, 0, 1))
+
+    def test_a_database_damaged_in_the_middle_is_set_aside_with_its_journal(self):
+        self.put(self.LOG, ''.join(claude(f'm{i}', 1, 1) for i in range(3000)))
+        path = self.store.path
+        self.assertEqual(token_usage.work(path), 0)
+        with open(path, 'r+b') as f:                         # the header stays right
+            f.seek(4096 * 4)
+            f.write(b'\xff' * (path.stat().st_size - 4096 * 4))
+        broken = path.read_bytes()
+        rename = Path.rename
+
+        def with_journal(old, new):                          # SQLite itself clears a stray one while it reads
+            if old == path:
+                self.put('t.db-journal', 'half')
+            return rename(old, new)
+        with patch.object(Path, 'rename', with_journal):
+            self.assertEqual(token_usage.work(path), 0)
+        copy, journal = sorted(self.home.glob('t-damaged-*'))
+        self.assertEqual((copy.read_bytes(), journal.name, journal.read_text()), (broken, copy.name + '-journal', 'half'))
+        self.assertFalse(Path(f'{path}-journal').exists())
+        self.assertEqual(self.today(), (33000, 0, 3000))
+
+    def test_a_damaged_database_that_cannot_be_renamed_stays(self):
+        old = self.put('t-damaged-20260101-000000.db', 'old')
+        self.store.path.write_bytes(b'not a database' * 100)
+        logged = []
+        with patch.object(Path, 'rename', side_effect=PermissionError(13, 'in use')), \
+                patch.object(collectors, '_dbg', logged.append):
+            self.assertEqual(token_usage.work(self.store.path), 1)
+        self.assertEqual(logged, ['tokens failed: PermissionError'])
+        self.assertEqual(self.store.path.read_bytes(), b'not a database' * 100)
+        self.assertTrue(old.exists())
 
     def test_the_counting_process(self):
         self.put(self.LOG, claude('m1', 1, 1))

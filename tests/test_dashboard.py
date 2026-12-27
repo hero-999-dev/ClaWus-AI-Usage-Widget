@@ -232,6 +232,14 @@ class WidgetLayout(unittest.TestCase):
         self.assertEqual((card['dot'].cget('bg'), a._pcts('claude')), (widget.NO_READING, []))
         self.read({'claude_remote': {'h5': {'pct': 96, 'reset': reset}}}, {'claude': time.time()})
         self.assertEqual((card['dot'].cget('bg'), a._pcts('claude')), (a.dc('avoid'), [96]))
+        # Two windows of one service can have two ages: only the old one is grey, and it gives no message.
+        a.S['told'] = {'claude': {'h5': 0, 'week': 0}}
+        told = self.read({'claude_remote': {'h5': {'pct': 82, 'reset': reset, 'observed': time.time()},
+                                            'week': {'pct': 97, 'observed': time.time() - 13 * 3600}}})
+        self.assertEqual((len(told), len(told[0].splitlines()), a._pcts('claude')), (1, 1, [82]))
+        self.assertEqual(card['rows']['week']['pct'].cget('fg'), a._C['muted'])
+        self.assertIn('read 13h ago', card['rows']['week']['info'].cget('text'))
+        self.assertNotEqual(card['rows']['h5']['pct'].cget('fg'), a._C['muted'])
         # A weekly limit moves slowly: two hours count, a day does not.
         for hours, counted in ((2, [87]), (24, [])):
             self.read({'codex_rl': {'fetched': now - timedelta(hours=hours), 'week': {'pct': 87, 'reset': (
@@ -708,6 +716,11 @@ class WidgetLayout(unittest.TestCase):
             a._add_closed = 0
             with patch.object(widget.collectors, 'installed', return_value=found):
                 self.assertEqual(rows(), [(name, note), ('Other…', 'by hand')])
+            a._close_add()
+        with patch.object(a, '_hidden', return_value=['antigravity']), \
+                patch.object(widget.collectors, 'installed', return_value={'antigravity': 'program'}):
+            a._add_closed = 0
+            self.assertEqual(rows()[0], ('Antigravity', 'needs agy'))
             a._close_add()
         a._add_closed = 0
         a._add_menu(button)
