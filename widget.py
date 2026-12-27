@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.15.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.16.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -968,6 +968,7 @@ class App:
             pystray.MenuItem(lambda _i: tr('Icon colour follows'), pystray.Menu(self._icon_choices)),
             pystray.MenuItem(lambda _i: tr('Check for updates'),
                              lambda *_: self._root.after(0, lambda: self._look_for_update(asked=True))),
+            pystray.MenuItem(lambda _i: tr('What ClaWus reads'), lambda *_: self._root.after(0, self._explain)),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(lambda _i: tr('Quit'), self._quit))
         self._icon = pystray.Icon('clawus', self._tray_image(),
@@ -1660,6 +1661,69 @@ class App:
         if new and dlg.winfo_exists():
             field.focus_set()
 
+    # What is read, asked, shared and never sent. README.md, Privacy, says the same in more words.
+    READS = (
+        ('Read on this computer',
+         'The sign-ins and logs of the AI tools you use here. From the logs ClaWus takes only token counts, '
+         'limits, times and model names.'),
+        ('Asked over the internet',
+         'Anthropic, OpenAI, Mistral, Cursor and Google are asked for your usage, each with your own sign-in '
+         'for it. GitHub is asked once a day for a new version.'),
+        ('Shared on this computer',
+         'A small file for Pixel AI Orchestra with percentages, model names and daily token counts. '
+         'It stays on this computer.'),
+        ('Never sent',
+         'Your chats. A sign-in goes only to the company it belongs to. ClaWus has no server and no account '
+         'of its own.'))
+    _about = None
+
+    def _explain(self):
+        """Say what ClaWus reads and where it asks: on the first start, and from the tray menu."""
+        if self._about and self._about.winfo_exists():
+            self._about.lift()
+            self._about.focus_force()
+            return
+        C = self._C
+        if not self._visible:
+            self._aim()                                  # the screen of the tray icon that was clicked
+        self._about = dlg = tk.Toplevel(self._pop)
+        dlg.withdraw()
+        dlg.title(tr('What ClaWus reads'))
+        dlg.configure(bg=C['bg'])
+        dlg.resizable(False, False)
+        dlg.attributes('-topmost', True)
+        for key in ('<Escape>', '<Return>'):
+            dlg.bind(key, lambda _event: dlg.destroy())
+        tk.Label(dlg, text=tr('What ClaWus reads'), font=(self._F,12,'bold'), fg=C['accent'], bg=C['bg']
+                 ).pack(anchor='w', padx=16, pady=(14,8))
+        card = tk.Frame(dlg, bg=C['card'], padx=14, pady=4, highlightbackground=C['border'],
+                        highlightthickness=2 if self._pixel else 1)
+        card.pack(fill='both', padx=16)
+        for head, text in self.READS:
+            tk.Label(card, text=tr(head), font=(self._F,9,'bold'), fg=C['text'], bg=C['card']
+                     ).pack(anchor='w', pady=(6,0))
+            tk.Label(card, text=tr(text), font=(self._F,9), fg=C['muted'], bg=C['card'], wraplength=430,
+                     justify='left').pack(anchor='w', pady=(0,6))
+        foot = tk.Frame(dlg, bg=C['bg'])
+        foot.pack(fill='x', padx=16, pady=(10,14))
+        tk.Label(foot, text=tr('To stop reading a service, click ... on its card and switch it off. '
+                               'Right-click the tray icon to read this again.'),
+                 font=(self._F,8), fg=C['muted'], bg=C['bg'], wraplength=340, justify='left').pack(side='left')
+        tk.Button(foot, text=tr('Close'), width=max(8, len(tr('Close'))), font=(self._F,9,'bold'), bd=0, pady=2,
+                  bg=C['accent'], fg=C['on_accent'], cursor='hand2', activebackground=C['accent'],
+                  activeforeground=C['on_accent'], command=dlg.destroy).pack(side='right', padx=(8,0))
+        screens.scale_tree(dlg, self._scale)
+        self._title_bar(dlg)
+        dlg.update_idletasks()
+        left, top, right, bottom = self._work_area()
+        w, h = dlg.winfo_reqwidth(), dlg.winfo_reqheight() + self._px(40)       # with the title bar
+        x, y = right - w - self._px(24), bottom - h - self._px(12)              # beside the tray
+        if self._visible:
+            x = self._pop.winfo_rootx() + (self._W - w) // 2
+            y = self._pop.winfo_rooty() + (self._H - h) // 2
+        dlg.geometry('+%d+%d' % (max(left + 8, min(x, right - w - 8)), max(top + 8, min(y, bottom - h))))
+        reveal(dlg)
+
     def _entry(self, parent, var, width):
         C = self._C
         return tk.Entry(parent, textvariable=var, width=width, font=(self._F,9),
@@ -2158,6 +2222,8 @@ class App:
         threading.Thread(target=loop, daemon=True).start()
         threading.Thread(target=self._watch_logins, daemon=True).start()
         self._root.after(300, lambda: (self._aim(), self._prebuild(), self._show() if self._new_here else self._park()))
+        if self._new_here:
+            self._root.after(900, self._explain)
 
     def _watch_logins(self, pause=10):
         """Notice a sign-in, sign-out, account change or reinstall by itself: when a CLI's stored

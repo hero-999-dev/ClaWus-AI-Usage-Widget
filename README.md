@@ -1,4 +1,4 @@
-# ClaWus 2.15.0
+# ClaWus 2.16.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window.
 
@@ -12,7 +12,9 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 
 ![The ClaWus window with four services and example numbers](screenshot.png)
 
-*The numbers in the picture are made up.*
+![The token chart of the last 30 days with example numbers](screenshot-tokens.png)
+
+*The numbers in the pictures are made up.* Cursor and Antigravity appear in the token chart only when you use them through Pixel AI Orchestra.
 
 ## What it does
 
@@ -46,6 +48,8 @@ A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settin
 - **Change a card:** click **...** on it to turn it off, choose the plan or enter the numbers by hand.
 
 ## Privacy
+
+The first start shows what ClaWus reads, whom it asks and what it never sends. To read it again, right-click the tray icon and choose **What ClaWus reads**.
 
 ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number. The token chart is counted from the logs on your computer and from Pixel AI Orchestra's records, if you have it; ClaWus keeps only the numbers, no text. If Pixel AI Orchestra is on the computer, ClaWus passes the token totals per day on to it.
 
@@ -125,8 +129,9 @@ ClaWus asks GitHub for a newer release half a minute after its start and then da
 | `tests` | Offline fixtures with fake data and an unmapped Tk test window |
 | `installer/ClaWus.nsi` | The Windows setup program (NSIS) |
 | `.github/workflows/release.yml` | Started by hand: tests, builds and tries the setup; on a `v*` tag it also publishes the release |
+| `.github/workflows/tests.yml` | Runs the tests on every push to `main` and on pull requests |
 | `site/index.html`, `.github/workflows/pages.yml` | The public guide and its publishing on GitHub Pages |
-| `screenshot.png` | The picture above, with made-up numbers |
+| `screenshot.png`, `screenshot-tokens.png` | The pictures above, with made-up numbers |
 | `logo.ico`, `logo.png`, `logo-small.png`, `ClaWus.exe` + `_internal/` | Tray branding and bundled Windows application |
 
 ### Run and build

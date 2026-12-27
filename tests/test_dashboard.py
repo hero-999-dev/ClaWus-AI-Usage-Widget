@@ -459,6 +459,38 @@ class WidgetLayout(unittest.TestCase):
         self.assertEqual(set(a._views), {'Pixel', 'Classic'})
         self.assertEqual(len(a._pop.winfo_children()) - sum(isinstance(w, widget.tk.Toplevel) for w in a._pop.winfo_children()), 2)
 
+    def test_what_clawus_reads_opens_once_and_closes(self):
+        a = self.app
+        with patch.object(widget, 'reveal'):
+            a._explain()
+            dlg = a._about
+            a._explain()                                     # asked again: the same window
+            self.assertIs(a._about, dlg)
+            texts, todo = [], [dlg]
+            while todo:
+                w = todo.pop()
+                todo.extend(w.winfo_children())
+                if w.winfo_class() == 'Label':
+                    texts.append(w.cget('text'))
+                elif w.winfo_class() == 'Button':
+                    close = w
+            for pair in a.READS:
+                self.assertLessEqual(set(pair), set(texts))
+            close.invoke()
+            self.assertFalse(dlg.winfo_exists())
+            a._explain()
+            self.assertIsNot(a._about, dlg)
+            a._about.destroy()
+
+    def test_only_a_first_start_explains_itself(self):
+        a = self.app
+        for new, wanted in ((True, 1), (None, 0), (False, 0)):
+            jobs = []
+            with patch.object(a, '_new_here', new, create=True), patch.object(widget.threading, 'Thread'), \
+                    patch.object(a._root, 'after', lambda ms, job: jobs.append(job)):
+                a._start_loops()
+            self.assertEqual(jobs.count(a._explain), wanted, new)
+
     def test_the_language_changes_after_the_settings_of_a_card_were_open(self):
         a = self.app
         self.addCleanup(widget.language.use, 'en')

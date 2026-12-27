@@ -34,6 +34,11 @@ class LanguageTests(unittest.TestCase):
             self.assertEqual(len(language.MONTHS[code].split()), 12, code)
             self.assertEqual(len(language.UNITS[code]), 3, code)
 
+    def test_the_explanation_is_translated(self):
+        for head, text in widget.App.READS:
+            self.assertIn(head, language.TEXT)
+            self.assertIn(text, language.TEXT)
+
     def test_every_text_the_code_shows_is_translated(self):
         for name in ('widget.py', 'pace.py', 'office_dashboard.py', 'token_chart.py'):
             for node in ast.walk(ast.parse((HERE / name).read_text(encoding='utf-8'))):

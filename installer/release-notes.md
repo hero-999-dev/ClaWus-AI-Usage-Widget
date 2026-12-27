@@ -2,6 +2,7 @@ Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop sho
 
 - The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity) and shows a card for each. **Add** brings in the others, by hand if need be.
 - Cursor: newer versions of Cursor lock their sign-in, so ClaWus cannot read the usage. The card says so, and you can enter the numbers by hand.
+- New in 2.16.0: the first start shows what ClaWus reads on your computer, whom it asks over the internet and what it never sends. You find the same text in the right-click menu of the tray icon, **What ClaWus reads**.
 - New in 2.15.0: **Today** in the token chart shows the tokens of the day hour by hour, over 24 hours.
 - New in 2.15.0: the token chart also counts the Claude and Codex calls that Pixel AI Orchestra makes. Orchestra in turn gets the token totals of this computer from ClaWus.
 - Fixed in 2.15.0: a colour filter now changes the token chart too, and the title, the switch and the plan names with the limits.
