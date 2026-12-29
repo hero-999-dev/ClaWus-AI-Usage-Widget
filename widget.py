@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.18.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.19.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -41,6 +41,7 @@ except ImportError as _e:
                   f"Required package not found: {_e}\n\npip install -r requirements.txt")
     raise SystemExit(1)
 
+import api_usage
 import collectors
 import language
 import model_list
@@ -312,7 +313,6 @@ SERVICES = {
 # A service ClaWus cannot read, added by hand under a name of the user's choice. Its key is 'own-1', …
 # and it joins SERVICES when the settings are loaded or when it is saved.
 OWN = dict(name='', plans=(), default_plan='')
-MAX_SERVICES = 12           # as many cards as the widest popup holds
 
 def is_own(key):
     return key.startswith('own-')
@@ -364,7 +364,9 @@ def reveal(win):
 
 # ── Settings ──────────────────────────────────────────────────────────────────
 DEFAULTS = dict(style='Pixel', theme='Dark', cf='Off', startup=False, show='used', alerts=True, icon='all',
-                levels=pace.LEVELS, quiet=False, quiet_from=22, quiet_to=8)
+                levels=pace.LEVELS, quiet=False, quiet_from=22, quiet_to=8, use='', parked=())
+# `use`: which cards the user wants; '' until they say so. `parked`: the services that 'api' switched off.
+USES = {'plans': 'Subscriptions', 'api': 'API', 'both': 'Both'}
 # settings that no longer exist (removed 2026-12-23), left out when an older file is loaded
 OLD_SETTINGS = ('tz_label', 'season')
 
@@ -427,6 +429,14 @@ def load_cfg():
         s['startup'] = False
     s['services'] = {k: {**_default_service_cfg(k), **(svc.get(k) or {})}
                      for k in SERVICES}
+    parked = s['parked'] if isinstance(s['parked'], (list, tuple)) else ()
+    s['parked'] = [k for k in SERVICES if k in parked]
+    if s['new_here']:                    # asked again here; the services added by hand came along
+        for k in s['parked']:
+            s['services'][k]['enabled'] = s['services'][k]['enabled'] or is_own(k)
+        s['use'], s['parked'] = '', []
+    if s['use'] not in ('', *USES):
+        s['use'] = ''
     if s['icon'] not in ('all', *SERVICES):
         s['icon'] = DEFAULTS['icon']
     for k in SERVICES:
@@ -868,7 +878,11 @@ class App:
         C, st = self._C, ttk.Style(self._root)
         if st.theme_use() != 'clam':
             st.theme_use('clam')
-        st.configure('TCombobox', padding=(self._px(6), self._px(2)), arrowsize=self._px(13), relief='flat')
+        st.configure('TCombobox', arrowsize=self._px(13), relief='flat')
+        for style, family in (('Pixel', 'Consolas'), ('Classic', 'Segoe UI')):
+            line = tkfont.Font(root=self._root, font=(family, screens.font_size(9, self._scale))).metrics('linespace')
+            room = max(0, screens.px(screens.BOX, self._scale) - line - 4)       # 4: clam's own border
+            st.configure(f'{style}.TCombobox', padding=(self._px(6), room // 2, self._px(6), room - room // 2))
         st.map('TCombobox', **{opt: [('focus', C[on]), ('', C[off])] for opt, on, off in (
             ('fieldbackground', 'bg', 'bg'), ('background', 'bg', 'bg'), ('foreground', 'text', 'text'),
             ('arrowcolor', 'text', 'text'), ('bordercolor', 'accent', 'muted'),
@@ -915,7 +929,7 @@ class App:
             shown.trace_add('write', lambda *_: value[shown.get()] != var.get() and var.set(value[shown.get()]))
             var.trace_add('write', lambda *_: text[var.get()] != shown.get() and shown.set(text[var.get()]))
         cb = ttk.Combobox(parent, textvariable=shown, values=values, state='readonly',
-                          width=width, font=(self._F, 9))
+                          width=width, font=(self._F, 9), style='Pixel.TCombobox' if self._pixel else 'Classic.TCombobox')
         cb.shown = shown                     # Tk forgets a variable once Python lets go of it
         if words:
             def name():
@@ -976,6 +990,7 @@ class App:
             pystray.MenuItem(self._quiet_title, pystray.Menu(self._quiet_choices),
                              enabled=lambda _i: bool(self.S.get('alerts', True))),
             pystray.MenuItem(lambda _i: tr('Icon colour follows'), pystray.Menu(self._icon_choices)),
+            pystray.MenuItem(lambda _i: tr('Shown cards'), pystray.Menu(self._use_choices)),
             pystray.MenuItem(lambda _i: tr('Check for updates'),
                              lambda *_: self._root.after(0, lambda: self._look_for_update(asked=True))),
             pystray.MenuItem(lambda _i: tr('What ClaWus reads'), lambda *_: self._root.after(0, self._explain)),
@@ -1057,6 +1072,55 @@ class App:
         for k, cfg in list(self.S['services'].items()):
             if cfg.get('enabled') and k in SERVICES:
                 yield item(k, SERVICES[k]['name'].replace('&', '&&'))
+
+    def _use_choices(self):
+        """The menu of what the cards are about: the limits of subscriptions, the costs of APIs, or both."""
+        def item(value, text):
+            return pystray.MenuItem(tr(text), lambda *_: self._root.after(0, self._on_use, value),
+                                    checked=lambda _i: (self.S['use'] or 'both') == value, radio=True)
+        for value, text in USES.items():
+            yield item(value, text)
+
+    def _on_use(self, use):
+        """Without subscriptions their services are switched off, so nothing asks for their limits either;
+        choosing them again brings the same ones back."""
+        if use == self.S['use']:
+            return
+        services, before = self.S['services'], {k: self.S[k] for k in ('use', 'parked', 'services')}
+        if use == 'api':
+            changed = [k for k, cfg in services.items() if cfg.get('enabled')]
+        else:
+            changed = [k for k in self.S['parked'] if k in services and not services[k].get('enabled')]
+        self.S.update(use=use, parked=changed if use == 'api' else [],
+                      services={k: dict(cfg, enabled=use != 'api') if k in changed else cfg for k, cfg in services.items()})
+        if save_cfg(self.S) is False:
+            from tkinter import messagebox
+            self.S.update(before)
+            messagebox.showerror('ClaWus', tr('Could not save your settings.'), parent=self._pop)
+            return
+        self._scan_generation += 1
+        for key in changed:
+            getattr(self, '_remote', {}).pop(key, None)
+        if use == 'api':
+            self._waiting = frozenset()
+        else:
+            self._waiting = set(self._waiting) | {k for k in changed if self.S['services'][k]['mode'] == 'auto'}
+        self._relayout()
+        for key in changed:
+            self._sync_settings(key)
+        self._recompute()
+        self._rescan(force=True)
+        if self._icon:
+            self._icon.update_menu()
+
+    def _settle_use(self):
+        """A service or an API that was added is shown, whatever was chosen before."""
+        added = set(self._api().data) - self._api_known
+        if self.S['use'] == 'api' and self._shown() or self.S['use'] == 'plans' and added:
+            self.S.update(use='both', parked=[])
+            save_cfg(self.S)
+            if self._icon:
+                self._icon.update_menu()
 
     def _on_icon(self, value):
         self.S['icon'] = value
@@ -1153,14 +1217,15 @@ class App:
         pop.geometry(f"{W}x{H}+{sw-W-12}+{sh-H-56}")
         self._pop = pop
         pop.bind('<Button-1>', lambda _e: self._close_add())   # a click beside the Add list closes it
-        pop.bind('<Escape>', lambda _e: self._close_tokens())
+        pop.bind('<Escape>', lambda _e: self._tokens and self._tokens.leave() or self._close_tokens())
+        pop.bind('<Return>', lambda e: self._tokens and self._tokens._open_key(e))
         for key, by in (('<Left>', -1), ('<Right>', 1)):
             pop.bind(key, lambda e, by=by: self._tokens and self._tokens._step(e, by))
 
     def _build_content(self):
         """Build the popup's content for the current style, on top of the other style's."""
         self._cards, self._words = {}, []
-        self._cols = columns_for(len(self._shown()), self._orchestra)
+        self._cols = self._columns()
         C = self._C
         outer = tk.Frame(self._pop, bg=C['border'], padx=1, pady=1)
         self._outer = outer
@@ -1190,17 +1255,30 @@ class App:
         """The services with a card: the ones that are enabled."""
         return [k for k in SERVICES if self.S['services'][k].get('enabled', True)]
 
+    _api_known = frozenset()             # the connected APIs when the cards were built
+
+    def _api_shown(self):
+        """The APIs with a card: the connected ones. '' is the card that offers to connect one."""
+        if self.S['use'] == 'plans':
+            return []
+        store = self._api()
+        return [k for k in api_usage.PROVIDERS if k in store.data] or [''] * (self.S['use'] in ('api', 'both'))
+
+    def _columns(self):
+        return columns_for(len(self._shown()) + len(self._api_shown()), self._orchestra)
+
     def _relayout(self):
         """A service was switched on or off: build both styles again for the new number of cards.
         The old ones stay on screen until the new one covers them."""
-        self._close_tokens()
+        self._close_tokens(leaving=False)
+        self._settle_use()
         if self._office:
             self._office.close()
         old = {self._outer, *(v[0]['_outer'] for v in self.__dict__.get('_views', {}).values())}
         self._drop_charts()
         self._office, self._views, self._need = None, {}, {}
         if self._visible:                    # more cards per row may need a smaller scale here
-            self._cols = columns_for(len(self._shown()), self._orchestra)
+            self._cols = self._columns()
             self._set_scale(self._best_scale())
         self._behind = True
         try:
@@ -1229,7 +1307,7 @@ class App:
     _behind = False          # True while the style that is not on screen gets built
 
     # ── the two styles, kept side by side ─────────────────────────────────────
-    _VIEW = ('_outer', '_grid', '_tokens_btn', '_cards', '_office', '_refresh_btn', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides', '_words')
+    _VIEW = ('_outer', '_grid', '_tokens_btn', '_cards', '_api_cards', '_office', '_refresh_btn', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides', '_words')
 
     def _keep_view(self):
         """Remember the widgets (and the colours they wear) of the style on screen."""
@@ -1360,10 +1438,10 @@ class App:
 
     def _mk_cards(self, p):
         C = self._C
-        self._cards = {}
+        self._cards, self._api_cards, self._api_known = {}, {}, frozenset(self._api().data)
         self._grid = grid = tk.Frame(p, bg=C['bg'])
         grid.pack(fill='both', expand=True, padx=14, pady=8)
-        keys = self._shown()
+        keys = [(self._build_card, k) for k in self._shown()] + [(self._build_api_card, k) for k in self._api_shown()]
         cols = self._cols
         if self._office:
             self._office.close()
@@ -1377,7 +1455,7 @@ class App:
             last.rowconfigure(0, weight=1)
             for c in range(rest):
                 last.columnconfigure(c, weight=1, uniform='cards')
-        for i, key in enumerate(keys):
+        for i, (build, key) in enumerate(keys):
             r, c = divmod(i, cols)
             wide = i >= len(keys) - rest
             card = tk.Frame(last if wide else grid, bg=C['card'], padx=10, pady=8,
@@ -1385,7 +1463,7 @@ class App:
                             highlightthickness=2 if self._pixel else 1)
             card.grid(row=0 if wide else r, column=c, padx=4, pady=4, sticky='nsew')
             grid.rowconfigure(r, weight=1, uniform='rows')
-            self._build_card(card, key)
+            build(card, key)
         if self._orchestra:
             row, col = divmod(len(keys), cols)
             self._office = office_dashboard.Panel(self, grid, row, col, cols-col)
@@ -1453,6 +1531,102 @@ class App:
             info.pack(fill='x', padx=(56,0))
             self._cards[key]['rows'][w] = dict(slot=slot, lab=lab, bar=bar, pct=pct, info=info)
 
+    def _build_api_card(self, card, name):
+        """What one connected API costs; a click opens its page. Without a name: the offer to connect one."""
+        C, f = self._C, self._F
+
+        def label(parent, size=8, color='muted', bold=False):
+            return tk.Label(parent, font=(f, size, 'bold') if bold else (f, size), fg=C[color], bg=C['card'],
+                            anchor='w', justify='left')
+
+        head = tk.Frame(card, bg=C['card'])
+        head.pack(fill='x', pady=(0,6))
+        dot = tk.Label(head, text='  ', bg=NO_READING, width=2)
+        dot.pack(side='left')
+        title = label(head, 10, 'text', True)
+        title.config(text=api_usage.PROVIDERS[name][0].removesuffix(' AI') + ' API' if name else 'API')
+        title.pack(side='left', padx=(6,4))
+        if not name:
+            text = label(card, 9)
+            text.pack(fill='x', pady=(5,8))
+            self._worded(lambda: text.config(text=tr('Connect a key to see here what your API costs.')))
+            foot = tk.Frame(card, bg=C['card'])
+            foot.pack(fill='x')
+            join = self._framed(foot, '', self._open_api)
+            join.master.pack(side='left')
+            self._worded(lambda: self._button_text(join, tr('Connect')))
+            card.bind('<Configure>', lambda e: text.config(wraplength=max(1, e.width - self._px(28))))
+            return
+        tk.Button(head, text='...', bd=0, width=3, font=(f,9,'bold'), fg=C['muted'], bg=C['card'],
+                  activebackground=C['card'], activeforeground=C['accent'], cursor='hand2',
+                  command=lambda: self._open_api(name)).pack(side='right')
+        sums = tk.Frame(card, bg=C['card'])
+        sums.pack(fill='x', expand=True)
+        what, today = label(sums), label(sums)
+        what.pack(side='left')
+        today.pack(side='right')
+        total = label(card, 14, 'text', True)
+        total.pack(fill='x')
+        row = tk.Frame(card, bg=C['card'])
+        row.pack(fill='x', expand=True)
+        pct = tk.Label(row, font=(f,9,'bold'), fg=C['text'], bg=C['card'], width=5, anchor='e')
+        bar = tk.Canvas(row, width=92, height=14, bg=C['card'] if self._pixel else C['track'], highlightthickness=0, bd=0)
+        bar.pixel = self._pixel
+        bar.bind('<Configure>', lambda _e: self._paint_bar(bar))
+        limit, state = label(card), label(card)
+        limit.pack(fill='x')
+        state.pack(fill='x', expand=True)
+        card.bind('<Configure>', lambda e: [text.config(wraplength=max(1, e.width - self._px(28))) for text in (limit, state)])
+        for part in (card, head, dot, title, sums, what, today, total, row, pct, bar, limit, state):
+            part.config(cursor='hand2')
+            part.bind('<ButtonRelease-1>', lambda _e: self._open_api(name))
+        self._api_cards[name] = dict(dot=dot, what=what, today=today, total=total, pct=pct, bar=bar, limit=limit, state=state)
+
+    _api_cards = {}
+    _api_drawn = None                    # the version of the readings on the cards
+    _api_job = None
+
+    def _refresh_apis(self):
+        import api_chart                                 # it draws with this module
+        C, store = self._C, self._api()
+        self._api_drawn, left = store.version, self.S.get('show') == 'left'
+        for name, card in self._api_cards.items():
+            row = store.data.get(name)
+            if not row:                                  # deleted a moment ago: the cards are built again on the way back
+                continue
+            now, wrong = api_chart.brief(row, left), store.failed.get(name)
+            for key in ('what', 'total', 'today', 'limit'):
+                card[key].config(text=now[key])
+            used = now['used']
+            status = None if used is None else status_of(used)
+            if used is None:
+                card['pct'].pack_forget()
+                card['bar'].pack_forget()
+            else:
+                shown = max(0, 100 - used) if left else used
+                card['pct'].config(text=f'{min(shown, 999):.0f}%', fg=C[f'{status}_hi'])
+                card['pct'].pack(side='right')
+                card['bar'].pack(side='left', padx=(0,4), fill='x', expand=True)
+                self._draw_bar(card['bar'], min(shown, 100), C[f'{status}_hi'])
+            card['state'].config(text=api_chart.problem(wrong) if wrong else now['until'], fg=C['avoid_hi' if wrong else 'muted'])
+            card['dot'].config(bg=self.dc(status) if status else C['accent'])
+
+    def _api_sync(self, asked=False):
+        """Renew the readings of the connected APIs, also while the popup is closed. The store asks each at most once an hour."""
+        self._api().refresh(asked)
+        self._api_follow()
+
+    def _api_follow(self):
+        """Put the answers on the cards as they arrive."""
+        if self._api_job:
+            self._root.after_cancel(self._api_job)
+            self._api_job = None
+        store = self._api()
+        if self._api_drawn != store.version:
+            self._refresh_apis()
+        if store.busy:
+            self._api_job = self._root.after(500, self._api_follow)
+
     # ── settings bar ─────────────────────────────────────────────────────────
     def _mk_settings_bar(self, p):
         C = self._C
@@ -1466,7 +1640,7 @@ class App:
         def item():
             col = bar.grid_size()[0]
             if col:
-                bar.columnconfigure(col, weight=1, minsize=6)
+                bar.columnconfigure(col, weight=1, minsize=4)
                 col += 1
             f = tk.Frame(bar, bg=C['card'])
             f.grid(row=0, column=col)
@@ -1483,13 +1657,14 @@ class App:
             cb.pack(side='left')
             cb.bind('<<ComboboxSelected>>', changed)
             self._hover_help(cb, SETTING_HELP[name])
+            return cb
 
         self._sv = tk.StringVar(value=self.S.get('style', 'Pixel'))
-        combo('Style', self._sv, STYLES, 7, self._on_style, wide)
+        style = combo('Style', self._sv, STYLES, 13, self._on_style, wide)
         self._tv = tk.StringVar(value=self.S['theme'])
-        combo('Theme', self._tv, THEME_NAMES, 11 if wide else 10, self._on_theme, wide)
+        theme = combo('Theme', self._tv, THEME_NAMES, 13, self._on_theme, wide)
         self._fv = tk.StringVar(value=self.S['cf'])
-        combo('Filter', self._fv, list(FILTERS), 13, self._on_filter, wide,
+        colours = combo('Filter', self._fv, list(FILTERS), 13, self._on_filter, wide,
               words=lambda v: f"{tr('Filter')}: {tr(v)}" if v == 'Off' and not wide else tr(v))
 
         f = item()
@@ -1511,11 +1686,24 @@ class App:
         tick.pack()
         self._worded(lambda: tick.config(text=tr('Start with Windows' if wide else 'Startup')))
         self._hover_help(tick, SETTING_HELP['Startup'])
-        add = self._framed(item(), '', lambda: self._add_menu(add), 6)
-        self._worded(lambda: self._button_text(add, tr('Add') + ' ▾', 6))
-        self._hover_help(add, 'Show another service, or enter one by hand')
+        same = lambda: max(len(tr('Add')) + 2, len(tr('Refresh')))
+
+        font = tkfont.Font(root=bar, font=(self._F, 9))       # at 100 %, and of this style: the other one is reworded too
+
+        def even():
+            """The three lists as wide as the widest; where the words of a language leave no room for that, nearly."""
+            most, zero = colours.cget('width'), font.measure('0')
+            room = popup_width(self._cols) - 38 - 214                 # 214: arrows, frames, switch, tick and gaps
+            room -= sum(font.measure(tr(word)) for word in ('Used', 'Left', 'Startup')) + zero * (2 * same() + most)
+            pair = (most, most) if wide or 2 * zero * most <= room else (10, 10) if 20 * zero <= room else (7, 10)
+            for box, width in zip((style, theme), pair):
+                box.configure(width=width)
+        self._worded(even)
+        add = self._framed(item(), '', lambda: self._add_menu(add))
+        self._worded(lambda: self._button_text(add, tr('Add') + ' ▾', same()))
+        self._hover_help(add, 'Show another service, or connect an API')
         self._refresh_btn = again = self._framed(item(), '', self._check_again)
-        self._worded(lambda: self._button_text(again, tr('Refresh')))
+        self._worded(lambda: self._button_text(again, tr('Refresh'), same()))
 
     def _hidden(self):
         return [k for k in SERVICES if k not in self._shown()]
@@ -1534,8 +1722,7 @@ class App:
                  tr('needs agy' if k == 'antigravity' and found.get(k) == 'program' else notes[found.get(k)]),
                  lambda k=k: self._add_service(k) if is_own(k) or k in found else self._open_config(k, adding=True))
                 for k in sorted(self._hidden(), key=lambda k: ('login', 'program').index(found[k]) if k in found else 2)]
-        if len(SERVICES) < MAX_SERVICES:
-            rows.append((tr('Other…'), tr('by hand'), lambda: self._open_config(self._new_key(), adding=True)))
+        rows.append(('API', tr('Connect'), self._open_api))
         for text, note, command in rows:
             row = tk.Frame(win, bg=C['bg'], cursor='hand2')
             row.pack(fill='x')
@@ -1602,20 +1789,21 @@ class App:
     def _title_bar(self, win):
         theme_title(win, self._C)
 
-    def _framed(self, parent, text, command, width=8):
-        """A quiet button with a thin frame."""
-        C, width = self._C, max(width, len(text))
-        frame = tk.Frame(parent, bg=C['muted'], padx=1, pady=1)
-        frame.pack(side='right')
-        button = tk.Button(frame, text=text, width=width, bd=0, relief='flat', font=(self._F,9), fg=C['text'],
-                           bg=C['bg'], activeforeground=C['accent'], activebackground=C['bg'],
-                           cursor='hand2', command=command)
-        button.pack()
+    def _framed(self, parent, text, command, width=8, strong=False):
+        """A quiet button with a thin frame; the `strong` one is filled with the accent colour."""
+        C = self._C
+        fg, bg, on = ('on_accent', 'accent', 'on_accent') if strong else ('text', 'bg', 'accent')
+        button = screens.box(parent, lambda frame: tk.Button(
+            frame, text=text, width=max(width, len(text)), bd=0, relief='flat',
+            font=(self._F, 9, 'bold') if strong else (self._F, 9), fg=C[fg], bg=C[bg], activeforeground=C[on],
+            activebackground=C[bg], cursor='hand2', command=command), bg=C['accent' if strong else 'muted'], padx=1, pady=1)
+        button.master.pack(side='right')
         return button
 
     @staticmethod
     def _button_text(button, text, width=8):
         button.config(text=text, width=max(width, len(text)))
+        screens.fit_box(button.master)
 
     def _show_side(self):
         """The side of the Used / Left switch that counts is bright, the other one quiet."""
@@ -1705,7 +1893,7 @@ class App:
         self._cfg_name = name = tk.StringVar(value='' if new else SERVICES[key]['name'])
         if new:
             field = self._entry(top, name, 24)
-            field.pack(side='right')
+            field.master.pack(side='right')
         else:
             field = self._combo(top, name, list(names), 20)
             field.pack(side='right')
@@ -1722,11 +1910,9 @@ class App:
 
         btns = tk.Frame(dlg, bg=C['bg'])
         btns.pack(fill='x', padx=16, pady=(10,14))
-        tk.Button(btns, text=tr('Save'), width=max(8, len(tr('Save'))), font=(self._F,9,'bold'), bd=0, pady=2,
-                  bg=C['accent'], fg=C['on_accent'], cursor='hand2',
-                  activebackground=C['accent'], activeforeground=C['on_accent'],
-                  command=self._save_config).pack(side='right', padx=(8,0))
-        self._framed(btns, tr('Cancel'), dlg.destroy)
+        same = max(8, len(tr('Save')), len(tr('Cancel')))
+        self._framed(btns, tr('Save'), self._save_config, same, strong=True).master.pack_configure(padx=(8,0))
+        self._framed(btns, tr('Cancel'), dlg.destroy, same)
         screens.scale_tree(dlg, self._scale)
         self._title_bar(dlg)
         dlg.update_idletasks()
@@ -1747,14 +1933,16 @@ class App:
         ('Asked over the internet',
          'Anthropic, Mistral and Cursor are asked for your usage with your own sign-in. Codex and Antigravity are '
          'read through their own programs, which ask OpenAI and Google. GitHub is asked after the start and then '
-         'once a day for a new version.'),
+         'once a day for a new version. If you connect an API, its provider is asked for your costs once an hour.'),
         ('Shared on this computer',
          'A small file for Pixel AI Orchestra with percentages, model names and daily token counts. '
          'It stays on this computer.'),
         ('Never sent',
-         'Your chats. A sign-in goes only to the company it belongs to. ClaWus has no server and no account '
+         'Your chats. A sign-in or a key goes only to the company it belongs to. ClaWus has no server and no account '
          'of its own.'))
     _about = None
+
+    _new_here = False
 
     def _explain(self):
         """Say what ClaWus reads and where it asks: on the first start, and from the tray menu."""
@@ -1771,7 +1959,8 @@ class App:
         dlg.configure(bg=C['bg'])
         dlg.resizable(False, False)
         dlg.attributes('-topmost', True)
-        for key in ('<Escape>', '<Return>'):
+        asks = self._new_here and not self.S['use']      # the first start also asks which cards to show
+        for key in ('<Escape>', '<Return>')[:1 if asks else 2]:
             dlg.bind(key, lambda _event: dlg.destroy())
         tk.Label(dlg, text=tr('What ClaWus reads'), font=(self._F,12,'bold'), fg=C['accent'], bg=C['bg']
                  ).pack(anchor='w', padx=16, pady=(14,8))
@@ -1788,9 +1977,21 @@ class App:
         tk.Label(foot, text=tr('To stop reading a service, click ... on its card and switch it off. '
                                'Right-click the tray icon to read this again.'),
                  font=(self._F,8), fg=C['muted'], bg=C['bg'], wraplength=340, justify='left').pack(side='left')
-        tk.Button(foot, text=tr('Close'), width=max(8, len(tr('Close'))), font=(self._F,9,'bold'), bd=0, pady=2,
-                  bg=C['accent'], fg=C['on_accent'], cursor='hand2', activebackground=C['accent'],
-                  activeforeground=C['on_accent'], command=dlg.destroy).pack(side='right', padx=(8,0))
+        if asks:
+            ask = tk.Frame(dlg, bg=C['bg'])
+            ask.pack(fill='x', padx=16, pady=(12,0), before=foot)
+            tk.Label(ask, text=tr('What do you use?'), font=(self._F,11,'bold'), fg=C['text'], bg=C['bg']).pack(anchor='w')
+            tk.Label(ask, text=tr('ClaWus shows the limits of subscriptions, and what an API costs once you connect its key. '
+                                  'To change this later, right-click the tray icon and open "Shown cards".'),
+                     font=(self._F,9), fg=C['muted'], bg=C['bg'], wraplength=460, justify='left').pack(anchor='w', pady=(2,8))
+            row = tk.Frame(ask, bg=C['bg'])
+            row.pack(fill='x')
+            wide = max(len(tr(text)) for text in USES.values()) + 2
+            for use, text in USES.items():
+                self._framed(row, tr(text), lambda use=use: (dlg.destroy(), self._on_use(use)), wide, strong=True
+                             ).master.pack(side='left', padx=(0,8))
+        else:
+            self._framed(foot, tr('Close'), dlg.destroy, strong=True).master.pack_configure(padx=(8,0))
         screens.scale_tree(dlg, self._scale)
         self._title_bar(dlg)
         dlg.update_idletasks()
@@ -1804,11 +2005,11 @@ class App:
         reveal(dlg)
 
     def _entry(self, parent, var, width):
+        """An entry field; as with `_framed`, its `.master` goes into the layout."""
         C = self._C
-        return tk.Entry(parent, textvariable=var, width=width, font=(self._F,9),
-                        bg=C['bg'], fg=C['text'], insertbackground=C['text'],
-                        relief='flat', bd=2, highlightthickness=1,
-                        highlightbackground=C['muted'], highlightcolor=C['accent'])
+        return screens.box(parent, lambda frame: tk.Entry(
+            frame, textvariable=var, width=width, font=(self._F,9), bg=C['bg'], fg=C['text'], insertbackground=C['text'],
+            relief='flat', bd=2, highlightthickness=1, highlightbackground=C['muted'], highlightcolor=C['accent']), bg=C['bg'])
 
     def _change_mode(self):
         # Keep settings in the dialog until Save. Re-reading self.S here used to
@@ -1885,9 +2086,9 @@ class App:
                          ).grid(row=i+1, column=0, sticky='w', pady=2)
                 known = m.get('observed') or m.get('draft') or m.get('pct')
                 pv = tk.StringVar(value=str(m.get('pct', '')) if known else '')
-                self._entry(mg, pv, 8).grid(row=i+1, column=1, padx=4)
+                self._entry(mg, pv, 8).master.grid(row=i+1, column=1, padx=4)
                 rv = tk.StringVar(value=m.get('reset', ''))
-                self._entry(mg, rv, 20).grid(row=i+1, column=2, padx=4)
+                self._entry(mg, rv, 20).master.grid(row=i+1, column=2, padx=4)
                 self._cfg_vars['manual'][w] = dict(pct=pv, reset=rv)
         screens.scale_tree(page, self._scale)
         page.update_idletasks()
@@ -2180,6 +2381,23 @@ class App:
     _tokens = _token_store = None        # the token chart over the cards, and the counts it keeps showing
     _charts = {}                         # {pixel style: its chart}, kept once built
 
+    _api_store = _token_api = None       # the readings of the user's own API, and the provider while its page is open
+
+    def _api(self):
+        self._api_store = self._api_store or api_usage.Store()
+        return self._api_store
+
+    _api_home = False                    # the page was opened from the cards: Back leads to them
+
+    def _open_api(self, name=None):
+        """The page of the API costs: of one provider from its card, else from the Add list."""
+        if self._tokens:
+            self._tokens.open_api()
+        else:
+            self._api_home = True
+            self._token_api = name or next(iter(self._api().data), 'claude')
+            self._open_tokens()
+
     def _open_tokens(self):
         """Show the token chart in the place of the cards."""
         if self._tokens:
@@ -2240,15 +2458,23 @@ class App:
         self._name_tokens()
         self._fit_height()
 
-    def _close_tokens(self):
-        """Back to the cards. True if the chart was there."""
+    def _close_tokens(self, leaving=True):
+        """Back to the cards. True if the chart was there. An API that was connected or deleted meanwhile
+        gets or loses its card, unless the caller builds the cards itself."""
         old, self._tokens = self._tokens, None
         if not old:
             return False
         self._name_tokens()
         self._pop.update_idletasks()
         old.hide()
-        self._fit_height()
+        self._token_inside = ()
+        self._token_api, self._api_home = None, False
+        if leaving and set(self._api().data) != self._api_known:
+            self._relayout()
+        else:
+            self._refresh_apis()
+            self._fit_height()
+        self._api_follow()
         return True
 
     def _name_tokens(self, opening=False):
@@ -2304,6 +2530,7 @@ class App:
         self._root.after(300, lambda: (self._aim(), self._prebuild(), self._show() if self._new_here else self._park()))
         if self._new_here:
             self._root.after(900, self._explain)
+        self._root.after(1500, self._api_sync)
 
     def _watch_logins(self, pause=10):
         """Notice a sign-in, sign-out, account change or reinstall by itself: when a CLI's stored
@@ -2341,6 +2568,7 @@ class App:
         self._waiting = {k for k, cfg in self.S['services'].items()
                          if cfg.get('enabled', True) and cfg['mode'] == 'auto'}
         self._sync_cards()
+        self._api_sync(asked=True)
         self._rescan(force=True)
         if self._tokens:
             self._tokens.count()
@@ -2539,7 +2767,7 @@ class App:
         for b in self._update_btns:
             if self._update:
                 text = tr('Updating…') if self._updating else tr('Update {}', self._update['version'])
-                b.config(text=text, width=max(13, len(text)))
+                self._button_text(b, text, 13)
                 b.master.pack(side='right', padx=(0, self._px(10)))
 
     def _do_update(self):
@@ -2597,11 +2825,13 @@ class App:
 
     def _tick(self):
         self._recompute()          # recompute countdowns from cached events
+        self._api_sync()
 
     # ── refresh UI ────────────────────────────────────────────────────────────
     def _refresh(self):
         self.S['tz_off'], self.S['use24'] = local_offset(), windows_24h()
         self._refresh_cards()
+        self._refresh_apis()
         if self._office:
             self._office.refresh()
 

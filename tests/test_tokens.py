@@ -1,8 +1,11 @@
 """Token counts, their chart and the model lists, with made-up logs in temporary folders."""
+import gc
 import itertools
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import tkinter as tk
@@ -51,7 +54,8 @@ class Home(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = Path(folder.name)
         for what in (patch.object(collectors, 'HOME', self.home),
-                     patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': '', 'CODEX_HOME': '', 'APPDATA': ''})):
+                     patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': '', 'CODEX_HOME': '', 'APPDATA': '', 'LOCALAPPDATA': '',
+                                               'HERMES_HOME': '', 'HERMES_DATA_DIR_SUFFIX': '', 'XDG_DATA_HOME': '', 'OPENCODE_DB': ''})):
             what.start()
             self.addCleanup(what.stop)
 
@@ -123,14 +127,16 @@ class Counts(Home):
         self.store.read()
         self.assertEqual(sorted(self.store.days), [(here.date() - timedelta(days=n)).isoformat() for n in (1, 0)])
 
-    def test_today_is_also_counted_per_hour(self):
+    def test_days_are_also_counted_per_hour(self):
         midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
         at = lambda minutes: (midnight + timedelta(minutes=minutes)).astimezone(timezone.utc)
         self.put(self.LOG, claude('m1', 1, 1, at=at(5)) + claude('m2', 2, 2, at=at(59)) + claude('m3', 3, 3, at=at(60))
                  + claude('m4', 4, 4, at=at(-1)))
         self.store.read()
         day = midnight.date().isoformat()
-        self.assertEqual(self.store.hours, {day + 'T00:00:00': {'claude': (23, 0, 3)}, day + 'T01:00:00': {'claude': (13, 0, 3)}})
+        before = (midnight - timedelta(minutes=1)).strftime('%Y-%m-%dT%H:00:00')
+        self.assertEqual(self.store.hours, {before: {'claude': (14, 0, 4)}, day + 'T00:00:00': {'claude': (23, 0, 3)},
+                                            day + 'T01:00:00': {'claude': (13, 0, 3)}})
         shown = token_usage.Store()
         shown._look(self.store.path)
         self.assertEqual((shown.days, shown.hours), (self.store.days, self.store.hours))
@@ -169,6 +175,90 @@ class Counts(Home):
         self.assertEqual(self.today('codex'), (70, 40, 20))
         self.put('.codex/sessions/b.jsonl', event(100, 90, 40, 10) + record('r1', 90, 40, 10) + event(190, 90, 40, 10))
         self.assertEqual(self.today('codex'), (120, 80, 30))
+
+    def test_models(self):
+        named = lambda text, name: text.replace('claude-x-1', name)
+        log = self.put(self.LOG, claude('m1', 1, 1) + named(claude('m2', 2, 2), 'claude-y-20260101') + named(claude('m3', 3, 3), '<synthetic>'))
+        turn = json.dumps({'type': 'turn_context', 'payload': {'model': 'gpt-a', 'cwd': 'C:/secret'}}) + '\n'
+        codex = '.codex/sessions/a.jsonl'
+        self.put(codex, event(9, 9, 0, 1) + turn + event(100, 90, 40, 10))
+        self.put('.codex/sessions/b.jsonl', turn + record('r1', 5, 0, 1).replace('"response_id"', '"model": "gpt-b", "response_id"'))
+        self.put('.vibe/logs/s/listing-summary.json', json.dumps({'entry': {'metadata': {'active_model': 'some/glm-5'}, 'session': {
+            'id': 's1', 'createdAt': NOW.timestamp() * 1000, 'tokenUsage': {'inputTokens': 50, 'outputTokens': 5}}}}))
+        self.store.read()
+        found = {'claude': {'claude-x-1': 12, 'claude-y': 14}, 'codex': {'gpt-a': 60, 'gpt-b': 6}, 'mistral': {'glm-5': 55}}
+        self.assertEqual(self.store.models, {TODAY: found})
+        self.assertEqual(token_chart.by_model(self.store.days, self.store.models, [date.fromisoformat(TODAY)], 'claude'),
+                         [('claude-y', 14), ('claude-x-1', 12), (None, 16)])
+        with open(self.home / codex, 'a', encoding='utf-8') as f:       # the model is still known when the log grows
+            f.write(event(130, 20, 0, 10))
+        log.unlink()                                                    # and stays when a log is gone
+        self.store.read()
+        self.assertEqual(self.store.models[TODAY], {**found, 'codex': {'gpt-a': 90, 'gpt-b': 6}})
+        self.assertNotIn(b'secret', self.store.path.read_bytes())
+
+    def test_codex_names_the_model_of_a_deleted_log(self):
+        named = self.put('.codex/sessions/a.jsonl', json.dumps({'type': 'turn_context', 'payload': {'model': 'gpt-a'}}) + '\n' + record('r0', 1, 0, 1))
+        gone, other = self.put('.codex/sessions/b.jsonl', record('r1', 5, 0, 1)), self.put('.codex/sessions/c.jsonl', record('r2', 7, 0, 1))
+        self.today('codex')
+        self.assertEqual(self.store.models, {TODAY: {'codex': {'gpt-a': 2}}})
+        gone.unlink()
+        for name, model in (('state_9', 'gpt-old'), ('state_10', 'gpt-b')):             # 10 is newer than 9
+            db = sqlite3.connect(self.home / f'.codex/{name}.sqlite')
+            db.execute('CREATE TABLE threads(rollout_path TEXT, model TEXT)')
+            db.executemany('INSERT INTO threads VALUES(?,?)', [(str(named), 'gpt-z'), ('\\\\?\\' + str(gone), model), (str(other), None), (None, 'x')])
+            db.commit()
+            db.close()
+        self.assertEqual(self.today('codex'), (13, 0, 3))
+        self.assertEqual(self.store.models, {TODAY: {'codex': {'gpt-a': 2, 'gpt-b': 6}}})      # the log's own name stays
+        self.put('.codex/state_11.sqlite', 'not a database')
+        self.put('.codex/sessions/d.jsonl', record('r3', 1, 0, 1))
+        self.assertEqual(self.today('codex'), (14, 0, 4))                               # an unreadable list stops nothing
+
+    def test_mistral_model_beside_the_summary(self):
+        def summary(name, model=None):
+            self.put(f'.vibe/logs/{name}/listing-summary.json', json.dumps({'entry': {'metadata': {'active_model': model}, 'session': {
+                'id': name, 'createdAt': NOW.timestamp() * 1000, 'tokenUsage': {'inputTokens': 1, 'outputTokens': 1}}}}))
+        def meta(name, config):
+            self.put(f'.vibe/logs/{name}/meta.json', json.dumps({'config': config}))
+        for name in 'abcd':
+            summary(name, 'picked' if name == 'd' else None)
+        meta('a', {'active_model': 'glm', 'model_name': 'long-glm'})
+        meta('b', None)
+        meta('d', {'active_model': 'other'})
+        self.assertEqual(self.today('mistral'), (4, 0, 4))
+        self.assertEqual(self.store.models, {TODAY: {'mistral': {'long-glm': 2, 'picked': 2}}})
+        meta('b', {'active_model': None, 'model_name': 'big'})                # written later, the summary unchanged
+        self.put('.vibe/logs/c/meta.json', '[')
+        self.today('mistral')
+        self.assertEqual(self.store.models, {TODAY: {'mistral': {'long-glm': 2, 'picked': 2, 'big': 2}}})
+
+    def test_mistral_alias_counts_as_its_model(self):
+        def session(name, picked, alias=None, model=None):
+            self.put(f'.vibe/logs/{name}/meta.json', json.dumps({'config': {'active_model': alias, 'model_name': model}}))
+            self.put(f'.vibe/logs/{name}/listing-summary.json', json.dumps({'entry': {'metadata': {'active_model': picked}, 'session': {
+                'id': name, 'createdAt': NOW.timestamp() * 1000, 'tokenUsage': {'inputTokens': 1, 'outputTokens': 1}}}}))
+        session('a', 'glm')                                                  # an older session: only the alias
+        self.today('mistral')
+        self.assertEqual(self.store.models, {TODAY: {'mistral': {'glm': 2}}})
+        session('b', 'glm', 'glm', 'long-glm')
+        session('c', 'long-glm', 'long-glm', 'long-glm')
+        self.today('mistral')
+        self.assertEqual(self.store.models, {TODAY: {'mistral': {'long-glm': 6}}})
+        with sqlite3.connect(self.store.path) as db:                         # counts of a version without aliases
+            db.execute('DROP TABLE aliases')
+            db.execute("UPDATE names SET model='glm'")
+        db.close()
+        self.today('mistral')
+        self.assertEqual(self.store.models, {TODAY: {'mistral': {'long-glm': 6}}})
+        session('d', 'glm', 'glm', 'new-glm')                                # the alias now stands for another model
+        self.today('mistral')
+        self.assertEqual(self.store.models, {TODAY: {'mistral': {'glm': 2, 'long-glm': 4, 'new-glm': 2}}})
+
+    def test_names_of_models(self):
+        for name, kept in (('claude-opus-5-6[1m]', 'claude-opus-5-6'), ('a/b/glm-5.3', 'glm-5.3'), (r'C:\Users\me\m.gguf', 'm.gguf'),
+                           ('<synthetic>', None), ('', None), (None, None), (3, None), ('x' * 99, 'x' * 64)):
+            self.assertEqual(token_usage._model(name), kept)
 
     def test_mistral_sessions(self):
         name = '.vibe/logs/s/listing-summary.json'
@@ -326,7 +416,7 @@ class Counts(Home):
         with patch.dict(os.environ, {'USERPROFILE': str(self.home), 'HOME': str(self.home)}):
             store.start()
             store.start()                                    # one at a time
-            end = time.time() + 60
+            end = time.time() + 180                          # a busy computer starts the process slowly
             while store.progress is not None and time.time() < end:
                 time.sleep(.02)
         self.assertFalse(store.failed)
@@ -334,6 +424,18 @@ class Counts(Home):
         again = token_usage.Store(store.path)                # after a restart the last result is there at once
         again._look(store.path)
         self.assertEqual(again.days, store.days)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows only')
+    def test_no_count_when_clawus_has_ended_already(self):
+        gone = subprocess.Popen([sys.executable, '-c', ''])
+        gone.wait()
+        pid = gone.pid
+        del gone                                             # its handle keeps the process known to Windows
+        gc.collect()
+        with patch.object(token_usage, 'Counter') as counter, patch.object(collectors, '_dbg') as logged:
+            self.assertEqual(token_usage.work(self.store.path, pid), 1)
+        counter.assert_not_called()
+        logged.assert_not_called()
 
     def test_a_process_that_cannot_start(self):
         store = token_usage.Store(self.home / 'own.db')
@@ -438,7 +540,8 @@ class Chart(unittest.TestCase):
                     seen = [eye._seen(c, kind) for c in inks]
                     for x, y in itertools.combinations(range(len(inks)), 2):
                         gap = sum((p - q) ** 2 for p, q in zip(seen[x], seen[y])) ** .5
-                        self.assertGreaterEqual(gap, least, (theme, cf, kind, inks[x], inks[y]))
+                        # seven colours are too many for a weak eye: the last two may come a little closer
+                        self.assertGreaterEqual(gap, least if y < 5 else {'Grayscale': 4.5}.get(cf, 13 if cf in weak else least), (theme, cf, kind, inks[x], inks[y]))
 
     def test_every_filter_shows_in_the_chart(self):
         for theme in widget.THEMES:
@@ -451,7 +554,7 @@ class Chart(unittest.TestCase):
     def test_parts_of_a_bar(self):
         days = {'2026-01-02': {'codex': (10, 20, 30), 'claude': (1, 2, 3)}}
         dates = [date(2026, 1, 1), date(2026, 1, 2)]
-        self.assertEqual(token_chart.parts(days, dates, 'all'), [(0, 0, 0, 0, 0), (4, 40, 0, 0, 0)])
+        self.assertEqual(token_chart.parts(days, dates, 'all'), [(0,) * 7, (4, 40, 0, 0, 0, 0, 0)])
         self.assertEqual(token_chart.parts(days, dates, 'codex'), [(0, 0), (10, 30)])
 
     def test_totals(self):

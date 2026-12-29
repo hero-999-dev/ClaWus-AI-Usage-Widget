@@ -3,6 +3,8 @@ settings.json
 clawus-claude-snapshot.json
 clawus-debug.log
 clawus-fault.log
+clawus-api.json
+clawus-api.tmp
 clawus-tokens.db
 clawus-tokens.db-journal
 clawus-tokens-damaged-*

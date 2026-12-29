@@ -35,7 +35,7 @@ def drop_snapshot():
         pass
 
 
-VERSION = '2.18.0'
+VERSION = '2.19.0'
 
 
 LOG_MAX = 256 * 1024                # bytes

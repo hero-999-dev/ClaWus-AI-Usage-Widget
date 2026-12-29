@@ -1,4 +1,4 @@
-# ClaWus 2.18.0
+# ClaWus 2.19.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window.
 
@@ -21,7 +21,8 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 - Shows the used percentage and the reset time of every limit.
 - Sends a Windows message when a limit passes 80% and 95%, or the levels you choose, and when it is available again. Quiet hours keep ClaWus silent.
 - Shows whether you use a limit faster than its time passes.
-- Shows how many tokens Claude Code, Codex and Mistral Vibe used per day, and Antigravity and Cursor when you use them through Pixel AI Orchestra.
+- Shows how many tokens Claude Code, Codex and Mistral Vibe used per day, and Antigravity and Cursor when you use them through Pixel AI Orchestra. OpenCode and Hermes Agent appear as soon as they have counts.
+- Shows what your own API costs, or the balance that is left, if you connect a key: Claude, OpenAI, OpenRouter, DeepSeek, Kimi, Mistral, Together AI, Vercel AI Gateway or xAI.
 - Finds the services that are signed in on your computer.
 - Tells you when a new version is out and installs it when you click **Update**.
 
@@ -45,16 +46,20 @@ A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settin
 - **Icon colour:** the tray icon flows from green over yellow (70%) to red (90%) as a limit fills up. It follows the fullest limit of all services. To follow one service, right-click the icon, open **Icon colour follows** and choose it. Grey means there is no current reading.
 - **Messages:** right-click the tray icon. Under **Warn at** tick the percentages that give a message, from 50% to 95%. Under **Quiet hours** choose from when until when ClaWus stays silent. If a limit passes a level in that time, the message comes afterwards, as long as the limit is still that full. A message that a limit is available again is not sent later.
 - **Used or Left:** the switch at the bottom changes between the used and the remaining percentage.
-- **Token usage:** click **Token usage** to see a chart in the place of the limits, and **Limits** to go back. Choose today, the last 7, 10, 15, 30, 60 or 90 days, or all time. Today is shown hour by hour, over 24 hours; a Mistral Vibe session counts in the hour it began. All time goes back as far as the logs on your computer; when it is long, a bar stands for a week. Each service has its company's colour. Point at a day to read its numbers. The first count can take a few minutes if you have many logs. Cursor and Antigravity keep no counts on your computer. If you use them through Pixel AI Orchestra, the chart shows that use; what you do in their own apps is missing. Orchestra's calls to Claude and Codex are counted too.
+- **Token usage:** click **Token usage** to see a chart in the place of the limits, and **Limits** to go back. Choose today, the last 7, 10, 15, 30, 60 or 90 days, or all time. Today is shown hour by hour, over 24 hours; a Mistral Vibe session counts in the hour it began. All time goes back as far as the logs on your computer; when it is long, a bar stands for a week. Each service has its company's colour. Point at a day to read its numbers, and click it to see its hours; a click on a week shows its days. **Back** or Esc goes one step back. Choose one service to see which models used how much. **Unknown model** means that nothing on your computer names the model; older Mistral Vibe sessions do not. The first count can take a few minutes if you have many logs. Cursor and Antigravity keep no counts on your computer. If you use them through Pixel AI Orchestra, the chart shows that use; what you do in their own apps is missing. Orchestra's calls to Claude and Codex are counted too.
+- **API costs:** in **Token usage** click **API**, choose the provider and paste a key. You see the dollars of this month and today, the last 31 days, the models, and how much of your limit or balance is used where the provider tells it. You can also enter a monthly budget. Claude and OpenAI show costs only to an **Admin key** of an organization, or for Claude Enterprise to a key with `read:analytics`; an individual Claude Console account has to set up an organization first. Any OpenRouter key shows its own spending, and a management key every day and model. The costs are asked for once an hour, also while the window is closed. Claude's numbers come up to 24 hours late. Each connected provider also has a card beside your subscriptions, such as **Claude API**, with the costs of this month or the balance, and a bar if there is a limit or a budget; click the card to open its page. These costs are not added to the counted tokens, because the same use can be in both. **Delete key**, clicked twice, deletes the key and the numbers from this computer; a tick in the list marks the connected providers.
+- **Shown cards:** the first start asks whether you use subscriptions, an API or both. To change this, right-click the tray icon and open **Shown cards**. **API** turns the subscription cards off; choose **Subscriptions** or **Both** to get them back.
 - **Look:** choose one of six themes, a colour filter, and the Classic or Pixel style.
-- **Add a service:** click **Add**. **Other…** adds any service with numbers you enter yourself.
+- **Add a service:** click **Add**. **API** opens the page with the API costs, where you connect a key.
 - **Change a card:** click **...** on it to turn it off, choose the plan or enter the numbers by hand.
 
 ## Privacy
 
 The first start shows what ClaWus reads, whom it asks and what it never sends. To read it again, right-click the tray icon and choose **What ClaWus reads**.
 
-ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are, and ClaWus renews none of them. It asks Anthropic, Mistral and Cursor itself. Codex is read through its own program or from its session files, Antigravity only through its own program, `agy`. ClaWus does not contact OpenAI or Google itself. It looks at the stored Codex login only to find the service, and at both stored logins to notice a change of account. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number. The token chart is counted from the logs on your computer and from Pixel AI Orchestra's records, if you have it; ClaWus keeps only the numbers, no text. If Pixel AI Orchestra is on the computer, ClaWus passes the token totals per day on to it.
+ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are, and ClaWus renews none of them. It asks Anthropic, Mistral and Cursor itself. Codex is read through its own program or from its session files, Antigravity only through its own program, `agy`. ClaWus does not contact Google itself, and OpenAI only if you connect an API key. It looks at the stored Codex login only to find the service, and at both stored logins to notice a change of account. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number. The token chart is counted from the logs on your computer and from Pixel AI Orchestra's records, if you have it, and from the databases of OpenCode and Hermes Agent. If a Codex log does not name its model, ClaWus takes the name from Codex's own list of sessions. For Mistral Vibe it looks in both files that Vibe writes for a session, and counts a model's alias from Vibe's settings as the model itself. ClaWus keeps only the numbers and the names of the models, no text. If Pixel AI Orchestra is on the computer, ClaWus passes the token totals per day on to it.
+
+An API key that you connect is encrypted for your Windows user and kept in the Windows Credential Manager of this computer, not in a file. This does not protect it from a program that runs under your own Windows user and is made to get it. It is sent only to its provider, and only to read costs, use and limits. An Admin key can do more than read, so treat it with care: create one only for ClaWus, let it expire if the provider offers that, and delete it at the provider when you no longer need it.
 
 ## Help
 
@@ -123,6 +128,8 @@ ClaWus asks GitHub for a newer release half a minute after its start and then da
 | `office_bridge.py` | Allow-listed data contract, window normalization and atomic writes |
 | `token_usage.py` | Counts the tokens per day from the local logs, each log once and then only what is new |
 | `token_chart.py` | The token chart that takes the place of the cards |
+| `api_usage.py` | Asks the nine providers for the costs or the balance of the user's API; keeps the key encrypted in the Credential Manager |
+| `api_chart.py` | The page with the API costs, over the token chart |
 | `model_list.py` | Names of the models each tool offers, for the feed |
 | `language.py` | The words of the app in eight languages |
 | `pace.py` | Pace of a limit and which readings deserve a message |
@@ -131,6 +138,7 @@ ClaWus asks GitHub for a newer release half a minute after its start and then da
 | `clawus-claude-snapshot.json` | Last successful Claude reading |
 | `clawus-tokens.db` | Token counts per answer: numbers, times and hashes, no text |
 | `clawus-tokens-damaged-*.db` | The newest damaged token database, set aside; the tokens are then counted again from the logs |
+| `clawus-api.json` | Costs, token counts and model names of connected APIs, and the budget; no keys |
 | `clawus-debug.log` | Short diagnostics, at most 256 KB |
 | `clawus-fault.log` | What Python writes down when the program crashes, cut back when it passes 64 KB. It can hold paths of program files. |
 | `requirements.txt`, `requirements-build.txt` | The packages of the program and of the build, with fixed versions |

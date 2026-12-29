@@ -40,7 +40,7 @@ class LanguageTests(unittest.TestCase):
             self.assertIn(text, language.TEXT)
 
     def test_every_text_the_code_shows_is_translated(self):
-        for name in ('widget.py', 'pace.py', 'office_dashboard.py', 'token_chart.py'):
+        for name in ('widget.py', 'pace.py', 'office_dashboard.py', 'token_chart.py', 'api_chart.py'):
             for node in ast.walk(ast.parse((HERE / name).read_text(encoding='utf-8'))):
                 if isinstance(node, ast.Call) and getattr(node.func, 'id', '') == 'tr':
                     parts = node.args[0]

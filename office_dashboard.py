@@ -120,11 +120,8 @@ class Panel:
         title.pack(fill='x')
         tk.Label(title, text='PIXEL AI ORCHESTRA' if owner._pixel else 'Pixel AI Orchestra', bg=c['card'],
                  fg=c['accent'], font=(f, 10, 'bold')).pack(side='left')
-        more = tk.Button(title, font=(f, 9, 'bold'), command=self.details,
-                         activebackground=c['accent'], activeforeground=c['on_accent'], padx=10,
-                         bg=c['accent'], fg=c['on_accent'], bd=0, cursor='hand2')
-        more.pack(side='right')
-        owner._worded(lambda: more.config(text=tr('All windows') + '  ›'))
+        more = owner._framed(title, '', self.details, strong=True)
+        owner._worded(lambda: owner._button_text(more, tr('All windows') + '  ›'))
         # a panel with a row of its own is wide and low: its text stands in three blocks side by side
         first = second = third = box
         if span > 1:
@@ -199,9 +196,7 @@ class Panel:
         top.pack(fill='x', padx=16, pady=(13, 9))
         tk.Label(top, text=tr('Shared quota windows'), fg=c['text'], bg=c['bg'],
                  font=(f, 13, 'bold')).pack(side='left')
-        tk.Button(top, text=tr('Close'), font=(f, 9, 'bold'), padx=12, pady=4, bd=0,
-                  bg=c['accent'], fg=c['on_accent'], activebackground=c['accent'],
-                  activeforeground=c['on_accent'], cursor='hand2', command=self.close).pack(side='right')
+        self.owner._framed(top, tr('Close'), self.close, strong=True)
         view = tk.Frame(dlg, bg=c['bg'])
         view.pack(fill='both', expand=True, padx=16)
         view.rowconfigure(0, weight=1)

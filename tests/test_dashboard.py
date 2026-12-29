@@ -6,6 +6,7 @@ import os
 import copy
 import ctypes
 import tempfile
+from types import SimpleNamespace
 import time
 import unittest
 from unittest.mock import patch
@@ -135,6 +136,10 @@ class WidgetLayout(unittest.TestCase):
         fake = patch.object(bridge, 'target', return_value=self.path)
         fake.start()
         self.addCleanup(fake.stop)
+        # a real count would read the user's logs, outlive the test and write into the project's debug log
+        still = patch.object(widget.token_usage.Store, 'start')
+        still.start()
+        self.addCleanup(still.stop)
         self.app = a = widget.App.__new__(widget.App)
         a._root = self.root
         a.S = {**widget.DEFAULTS, 'tz_off': 1, 'services': {key: widget._default_service_cfg(key)
@@ -351,6 +356,63 @@ class WidgetLayout(unittest.TestCase):
                 self.assertEqual(win.marks['claude'].cget('bg'), widget.chart_colors(a._C, 'Off')['claude'][0])
                 a._close_tokens()
                 a._token_view = ('all', '7')
+
+    def test_the_models_and_the_hours_of_a_day(self):
+        a = self.app
+        today = date.today()
+        store = a._token_store = widget.token_usage.Store(self.path)
+        store.start = a._show = lambda: None
+        names = [f'm{n}' for n in range(8)]
+        for n in range(1, 200):
+            day = (today - timedelta(days=n)).isoformat()
+            store.days[day] = {'claude': (90, 5, 10), 'codex': (0, 0, 0)}
+            store.models[day] = {'claude': dict(zip(names, (40, 20, 10, 8, 7, 6, 5)))}
+            store.hours[day + 'T09:00:00'] = {'claude': (60, 5, 5)}
+            store.hours[day + 'T14:00:00'] = {'claude': (30, 0, 5)}
+        texts = lambda: [' '.join(t.cget('text') for t in cell[1:]) for cell in win.cells if cell[0].winfo_manager()]
+        for style in widget.STYLES:
+            a.S['style'] = style
+            a._rebuild()
+            a._token_view = ('claude', '7')
+            a._open_tokens()
+            win, height = a._tokens, a._H
+            self.assertFalse(win.back.master.winfo_manager())
+            self.assertEqual(texts(), ['m0 240 40%', 'm1 120 20%', 'm2 60 10%', 'm3 48 8%', 'm4 42 7%', '3 more models 90 15%'])
+            win.enter()                                                   # nothing used today: nothing to open
+            self.assertFalse(win.hourly)
+            win._pick(2)
+            win._click(SimpleNamespace(x=win._cols[0] + win._cols[1] * 3.5))
+            day = today - timedelta(days=3)
+            self.assertEqual((win.hourly, len(win.rows), win._index(), win.title.cget('text')), (True, 24, 9, widget.language.day(day)))
+            self.assertEqual(texts()[0], 'm0 40 40%')
+            self.assertTrue(win.back.master.winfo_manager())
+            win.enter()                                                   # an hour holds nothing more
+            self.assertEqual(len(a._token_inside), 1)
+            a._rebuild()
+            self.assertTrue(a._tokens.hourly)                             # a rebuild stays inside the day
+            win = a._tokens
+            self.assertTrue(win.leave())
+            self.assertEqual((win.hourly, win.dates[win._index()]), (False, day))
+            self.assertFalse(win.leave())
+            win.span.set('all')                                           # a bar of a week, then its day
+            win._pick(5)
+            week = win.dates[5]
+            win.enter()
+            self.assertEqual((win.hourly, win.dates), (False, [week + timedelta(days=n) for n in range(7)]))
+            win._pick(1)
+            win.enter()
+            self.assertEqual((win.hourly, len(a._token_inside)), (True, 2))
+            win.service.set('all')                                        # another service stays inside
+            self.assertTrue(win.hourly and win.legend.winfo_manager())
+            self.assertFalse(win.models.winfo_manager())
+            win.leave()
+            self.assertEqual(win.dates[win._index()], week + timedelta(days=1))
+            win.leave(all=True)
+            self.assertEqual((a._token_inside, win.title.cget('text'), a._H), ((), 'Token usage', height))
+            win._pick(5)
+            win.enter()
+            a._close_tokens()
+            self.assertEqual(a._token_inside, ())                         # the next opening starts outside
 
     def test_cards_stay_on_screen_when_one_is_added_or_dropped(self):
         a = self.app
@@ -715,7 +777,7 @@ class WidgetLayout(unittest.TestCase):
         for found, note in (({}, 'by hand'), ({key: 'program'}, 'not signed in'), ({key: 'login'}, 'found')):
             a._add_closed = 0
             with patch.object(widget.collectors, 'installed', return_value=found):
-                self.assertEqual(rows(), [(name, note), ('Other…', 'by hand')])
+                self.assertEqual(rows(), [(name, note), ('API', 'Connect')])
             a._close_add()
         with patch.object(a, '_hidden', return_value=['antigravity']), \
                 patch.object(widget.collectors, 'installed', return_value={'antigravity': 'program'}):
@@ -734,6 +796,215 @@ class WidgetLayout(unittest.TestCase):
         self.assertEqual(a._hidden(), [])
         self.assertIn('checking', a._cards[key]['chip'].cget('text'))
         scan.assert_called_once_with(force=True)
+
+    def test_the_add_list_leads_to_the_api_page(self):
+        a = self.app
+        with patch.object(a, '_show'), patch.object(widget.api_usage.Store, 'refresh'):
+            a._open_api()
+            self.assertIsNotNone(a._tokens.api)
+            a._tokens.leave()                                # back to where it was opened: the cards
+            self.assertIsNone(a._tokens)
+            a._open_tokens()
+            self.assertIsNone(a._tokens.api)
+            a._open_api()                                    # the chart is open already
+            self.assertIsNotNone(a._tokens.api)
+            a._tokens.leave()
+            self.assertIsNone(a._tokens.api)
+            a._close_tokens()
+
+    def test_a_key_is_deleted_with_the_second_click(self):
+        a, usage = self.app, widget.api_usage
+        kept = {'openai'}
+        with patch.object(a, '_show'), patch.object(usage.Store, 'refresh'), \
+                patch.object(usage.Store, 'kept', lambda _s, name: name in kept), patch.object(usage.Store, '_drop', kept.discard):
+            a._api().data['openai'] = {'days': {}, 'at': 1}
+            a._open_api()
+            page = a._tokens.api
+            page.provider.set('openai')
+            self.assertEqual((page.list.get(), page.end.cget('text')), ('OpenAI ✓', 'Delete key'))
+            page.end.invoke()
+            self.assertEqual((page.end.cget('text'), kept), ('Delete it?', {'openai'}))
+            page.provider.set('claude')                      # the question is not kept for another one
+            page.provider.set('openai')
+            self.assertEqual(page.end.cget('text'), 'Delete key')
+            page.end.invoke()
+            page.end.invoke()
+            self.assertEqual((kept, a._api().data, page.list.get()), (set(), {}, 'OpenAI'))
+            self.assertIn('OpenAI', page.state.cget('text'))
+            self.assertEqual(page.lost.master.winfo_manager(), '')
+            kept.add('openai')                               # its readings are lost, the key is not
+            page._fill()
+            self.assertEqual(page.lost.master.winfo_manager(), 'pack')
+            page.lost.invoke()
+            page.lost.invoke()
+            self.assertEqual(kept, set())
+            a._close_tokens()
+
+    @staticmethod
+    def _cost(cost=30.0, **more):
+        today = datetime.now(timezone.utc).date().isoformat()
+        return {'days': {today: {'cost': cost, 'tokens': [1, 2, 3], 'models': {}}}, 'at': time.time(), **more}
+
+    def test_a_connected_api_has_a_card_beside_the_subscriptions(self):
+        a, usage = self.app, widget.api_usage
+        self.assertEqual(a._api_cards, {})                   # nothing changes for who connects none
+        with patch.object(usage.Store, 'refresh'), patch.object(a, '_show'), patch.object(widget, 'save_cfg'):
+            a._open_api()
+            a._api().data.update(claude=self._cost(budget=40), deepseek={
+                'days': {}, 'daily': False, 'balance': 9.5, 'at': time.time(), 'currency': 'USD'})
+            self.assertTrue(a._tokens.leave())               # Back leads to the cards, with the new ones on them
+            self.assertIsNone(a._tokens)
+            self.assertEqual(set(a._api_cards), {'claude', 'deepseek'})
+            self.assertEqual(len(a._cards), len(a._shown()))
+            card = a._api_cards['claude']
+            self.assertEqual([card[k].cget('text') for k in ('what', 'total', 'today', 'pct')],
+                             ['This month', '$30.00', 'Today: $30.00', '75%'])
+            self.assertEqual(a._api_cards['deepseek']['total'].cget('text'), '$9.50')
+            self.assertEqual(a._api_cards['deepseek']['bar'].winfo_manager(), '')
+            a.S['show'] = 'left'
+            a._refresh()
+            self.assertEqual(card['pct'].cget('text'), '25%')
+            self.assertTrue(a._api_cards['deepseek']['total'].bind('<ButtonRelease-1>'))
+            a._open_api('deepseek')
+            self.assertEqual(a._tokens.api.provider.get(), 'deepseek')
+            a._api().data.pop('claude')
+            a._close_tokens()
+            self.assertEqual(set(a._api_cards), {'deepseek'})
+            a.S['style'] = 'Classic'
+            a._rebuild()
+            self.assertEqual(set(a._api_cards), {'deepseek'})
+
+    def test_the_card_of_an_api_that_fails_says_so_and_keeps_its_numbers(self):
+        a = self.app
+        a._api().data['openai'] = self._cost()
+        a._api().failed['openai'] = 'offline'
+        a._relayout()
+        card = a._api_cards['openai']
+        self.assertEqual((card['total'].cget('text'), card['state'].cget('text')),
+                         ('$30.00', 'No connection. Try again later.'))
+
+    def test_apis_are_renewed_while_the_popup_is_closed(self):
+        a = self.app
+        store = a._api()
+        store.data['openai'] = self._cost(1.0)
+        a._relayout()
+        with patch.object(store, 'refresh') as ask, patch.object(a._root, 'after') as later:
+            store.busy['openai'] = 1
+            a._tick()
+            ask.assert_called_once_with(False)
+            self.assertIn(a._api_follow, [c.args[1] for c in later.call_args_list])
+            store.busy.clear()
+            store.data['openai'] = self._cost(2.0)
+            store.version += 1
+            a._api_job = None
+            a._api_follow()
+        self.assertEqual(a._api_cards['openai']['total'].cget('text'), '$2.00')
+
+    def test_the_choice_of_cards(self):
+        a = self.app
+        services = a.S['services']
+        services['cursor']['enabled'] = False
+        on = lambda: [k for k, c in a.S['services'].items() if c['enabled']]
+        before = on()
+        with patch.object(widget, 'save_cfg', return_value=True), patch.object(a, '_rescan'), patch.object(a, '_show'), \
+                patch.object(widget.api_usage.Store, 'refresh'):
+            a._on_use('api')
+            self.assertEqual((on(), a._cards, a._api_shown(), a._pcts('claude')), ([], {}, [''], []))
+            a._on_use('both')
+            self.assertEqual((on(), list(a._cards), a._api_shown()), (before, before, ['']))
+            a._on_use('plans')
+            self.assertEqual((on(), a._api_shown()), (before, []))
+            a._open_api()                                    # an API that is connected is shown all the same
+            a._api().data['openai'] = self._cost()
+            a._close_tokens()
+            self.assertEqual((a.S['use'], set(a._api_cards)), ('both', {'openai'}))
+            a._on_use('plans')
+            self.assertEqual((a.S['use'], a._api_cards), ('plans', {}))
+            a._on_use('api')
+            a._add_service('cursor')                         # and so is a service that is added
+            self.assertEqual((a.S['use'], on(), set(a._api_cards)), ('both', ['cursor'], {'openai'}))
+        with patch.object(widget, 'save_cfg', return_value=False), patch('tkinter.messagebox.showerror') as told:
+            a._on_use('api')
+        told.assert_called_once()
+        self.assertEqual((a.S['use'], on()), ('both', ['cursor']))
+
+    def test_the_first_start_asks_what_to_show(self):
+        a = self.app
+
+        def buttons(w):
+            return [x for c in w.winfo_children() for x in ([c] if c.winfo_class() == 'Button' else buttons(c))]
+        with patch.object(widget, 'reveal'), patch.object(a, '_on_use') as chosen:
+            for new, use, wanted in ((True, '', ['Subscriptions', 'API', 'Both']), (False, '', ['Close']), (True, 'api', ['Close'])):
+                a._new_here, a.S['use'] = new, use
+                a._explain()
+                found = buttons(a._about)
+                self.assertEqual([b.cget('text') for b in found], wanted)
+                found[-1].invoke()
+                self.assertFalse(a._about.winfo_exists())
+            chosen.assert_called_once_with('both')
+
+    def test_the_choice_of_cards_is_kept_but_not_on_another_computer(self):
+        self.addCleanup(lambda: [widget.SERVICES.pop(k) for k in list(widget.SERVICES) if widget.is_own(k)])
+        with tempfile.TemporaryDirectory() as td, patch.object(widget, 'HERE', Path(td)), \
+                patch.object(widget.collectors, 'installed', return_value={}):
+            s = widget.load_cfg()
+            self.assertEqual((s['use'], s['parked']), ('', []))
+            s['services']['own-1'] = dict(widget._default_service_cfg('own-1'), name='Mine', enabled=False)
+            s.update(use='api', parked=['claude', 'own-1'])
+            widget.save_cfg(s)
+            again = widget.load_cfg()
+            self.assertEqual((again['use'], again['parked']), ('api', ['claude', 'own-1']))
+            with patch.object(widget, 'this_computer', return_value='elsewhere'):
+                moved = widget.load_cfg()
+            self.assertEqual((moved['use'], moved['parked'], moved['services']['own-1']['enabled']), ('', [], True))
+            s.update(use='nonsense', parked=5)
+            widget.save_cfg(s)
+            broken = widget.load_cfg()
+            self.assertEqual((broken['use'], broken['parked']), ('', []))
+
+    def test_the_lists_of_the_bottom_row_are_equally_wide(self):
+        a = self.app
+        for key in ('codex', 'cursor', 'mistral'):
+            a.S['services'][key]['enabled'] = False        # two columns, the tightest row
+        a._orchestra = False
+        a._relayout()
+        for style in widget.STYLES:
+            a.S['style'] = style
+            a._rebuild()
+            a._pop.update_idletasks()
+            items = [w.winfo_children()[-1] for w in a._settings_row.winfo_children()]
+            wide = [w.winfo_reqwidth() for w in items]
+            self.assertEqual((len(set(wide[:3])), wide[-2]), (1, wide[-1]), (style, wide))
+
+    def test_every_box_has_the_same_height(self):
+        a = self.app
+
+        def boxes(top):
+            kinds = (widget.ttk.Combobox, widget.tk.Entry, widget.tk.Button)
+            stack, found = [top], []
+            while stack:
+                w = stack.pop()
+                stack.extend(w.winfo_children())
+                if isinstance(w, kinds) and w.cget('text' if isinstance(w, widget.tk.Button) else 'width') not in ('...', '\ue8bb'):
+                    outer = w if isinstance(w, widget.ttk.Combobox) else w.master
+                    found.append((outer.winfo_reqheight(), str(w)))
+            return found
+        for style in widget.STYLES:
+            a.S['style'] = style
+            a._rebuild()
+            for scale in (1, 1.25, 1.5, 1.75, 2, 3):
+                a._set_scale(scale)
+                with patch.object(a, '_show'), patch.object(widget.api_usage.Store, 'refresh'), patch.object(widget, 'reveal'), \
+                        patch.object(a, '_best_scale', return_value=scale):
+                    a._open_api()
+                    a._open_config('claude', adding=True)
+                    a._explain()
+                    found = boxes(a._outer) + boxes(a._cfg_dlg) + boxes(a._about)
+                    a._cfg_dlg.destroy()
+                    a._about.destroy()
+                    a._close_tokens()
+                self.assertGreater(len(found), 20)
+                self.assertEqual([f for f in found if f[0] != widget.screens.px(widget.screens.BOX, scale)], [], (style, scale))
 
     def test_a_service_can_be_added_by_hand_and_removed(self):
         a = self.app

@@ -1,4 +1,4 @@
-"""The tokens used per day, or today per hour, in the place of the cards, drawn from the counts of token_usage."""
+"""The tokens used per day, or per hour of one day, in the place of the cards, drawn from the counts of token_usage."""
 import tkinter as tk
 import tkinter.font as tkfont
 from datetime import date, datetime, timedelta
@@ -7,21 +7,31 @@ import language
 import screens
 from language import tr
 
-NAMES = {'claude': 'Claude', 'codex': 'Codex', 'mistral': 'Mistral Vibe', 'antigravity': 'Antigravity', 'cursor': 'Cursor'}
-IF_USED = ('antigravity', 'cursor')      # counted only through Pixel AI Orchestra: without counts they are not named
+NAMES = {'claude': 'Claude', 'codex': 'Codex', 'mistral': 'Mistral Vibe', 'antigravity': 'Antigravity', 'cursor': 'Cursor',
+         'opencode': 'OpenCode', 'hermes': 'Hermes'}
+# without counts these are not named: few have them, and the first two are counted only through Pixel AI Orchestra
+IF_USED = ('antigravity', 'cursor', 'opencode', 'hermes')
+IN_A_ROW = 5           # names in one row of the key of the colours
 SPANS = ('1', '7', '10', '15', '30', '60', '90', 'all')
+MODELS = 6             # the models of one service that get a place of their own
 DAY_BARS = 92          # longer times get a bar per 7 days, or per 28 when those are too many as well
 # Each service in its company's colour: Claude's orange, OpenAI's green, Mistral's yellow (its orange is
-# too close to Claude's), Google's blue, Cursor's white or black. A colour filter keeps the family of
+# too close to Claude's), Google's blue, Cursor's white or black. OpenCode and Hermes have what is left. A colour filter keeps the family of
 # each colour and moves them as far apart as its eye type needs; tests/test_tokens.py measures that.
 # {filter: (on dark cards, on light cards)}
 SERVICE_COLORS = {
-    'Off': (('#D97757', '#2BD4A8', '#FFD800', '#4285F4', '#FFFFFF'), ('#B8532F', '#10A37F', '#C79200', '#1967D2', '#262626')),
-    'Weak green': (('#FD8537', '#0F9B89', '#FFF12F', '#9EBDFF', '#FFFFFF'), ('#842B02', '#1590A1', '#B49600', '#0922D7', '#000000')),
-    'Weak red': (('#FD8537', '#25C2C2', '#FFF12F', '#8688FE', '#FFFFFF'), ('#6E1E00', '#086B6C', '#A69C13', '#4074FB', '#000000')),
-    'Weak blue': (('#FF8162', '#11A22F', '#F4CE23', '#78C7FD', '#FFFFFF'), ('#9A3C00', '#044B11', '#B49600', '#3E52FC', '#000000')),
-    'Grayscale': (('#C0C0C0', '#878787', '#E1E1E1', '#A5A5A5', '#FFFFFF'), ('#696969', '#262626', '#9C9C9C', '#474747', '#000000')),
-    'High contrast': (('#FD5B0B', '#2196A7', '#F4CE23', '#9EBDFF', '#FFFFFF'), ('#6E1E00', '#107C8B', '#B49600', '#3600AA', '#000000'))}
+    'Off': (('#D97757', '#2BD4A8', '#FFD800', '#4285F4', '#FFFFFF', '#A283AA', '#AEA4EF'),
+            ('#B8532F', '#10A37F', '#C79200', '#1967D2', '#262626', '#840876', '#0C001F')),
+    'Weak green': (('#FD8537', '#0F9B89', '#FFF12F', '#9EBDFF', '#FFFFFF', '#E911FD', '#B0DCBA'),
+                   ('#842B02', '#1590A1', '#B49600', '#0922D7', '#000000', '#23146A', '#290103')),
+    'Weak red': (('#FD8537', '#25C2C2', '#FFF12F', '#8688FE', '#FFFFFF', '#FE436B', '#B0CB6A'),
+                 ('#6E1E00', '#086B6C', '#A69C13', '#4074FB', '#000000', '#1E0260', '#6411B7')),
+    'Weak blue': (('#FF8162', '#11A22F', '#F4CE23', '#78C7FD', '#FFFFFF', '#A1B63C', '#A5832F'),
+                  ('#9A3C00', '#044B11', '#B49600', '#3E52FC', '#000000', '#560140', '#F80DC2')),
+    'Grayscale': (('#C0C0C0', '#878787', '#E1E1E1', '#A5A5A5', '#FFFFFF', '#D1D1D1', '#959595'),
+                  ('#696969', '#262626', '#9C9C9C', '#474747', '#000000', '#121212', '#828282')),
+    'High contrast': (('#FD5B0B', '#2196A7', '#F4CE23', '#9EBDFF', '#FFFFFF', '#7109DA', '#952E07'),
+                      ('#6E1E00', '#107C8B', '#B49600', '#3600AA', '#000000', '#1C0339', '#FD00F7'))}
 
 
 def number(n):
@@ -74,6 +84,17 @@ def parts(days, dates, service):
     return list(zip(*([row[0] + row[2] for row in totals(days, dates, k)] for k in NAMES)))
 
 
+def by_model(days, models, dates, service):
+    """[(model, tokens without the cache)] of one service, the most used first. The last one is None: the
+    answers whose log does not name their model, or is gone."""
+    found, rest = {}, sum(row[0] + row[2] for row in totals(days, dates, service))
+    for day in dates:
+        for name, n in models.get(day.isoformat(), {}).get(service, {}).items():
+            found[name] = found.get(name, 0) + n
+            rest -= n
+    return sorted(found.items(), key=lambda x: (-x[1], x[0])) + [(None, rest)] * (rest > 0)
+
+
 def bar_days(n):
     """How many days one bar stands for when n days are shown."""
     return 1 if n <= DAY_BARS else 7 if n <= DAY_BARS * 7 else 28
@@ -100,7 +121,10 @@ class View:
 
         top = tk.Frame(dlg, bg=C['card'])
         top.pack(fill='x', padx=16, pady=(10, 6))
-        label(top, tr('Token usage'), size=13, bold=True).pack(side='left')
+        self.back = owner._framed(top, tr('Back'), self.leave, len(tr('Back')))
+        self.back.master.pack(side='left', padx=(0, 8))
+        self.title = label(top, tr('Token usage'), size=13, bold=True)
+        self.title.pack(side='left')
         # kept across openings: whoever looks at Codex looks at Codex again
         self.service = tk.StringVar(dlg, owner.__dict__.get('_token_view', ('all', '7'))[0])
         self.span = tk.StringVar(dlg, owner.__dict__.get('_token_view', ('all', '7'))[1])
@@ -109,9 +133,13 @@ class View:
         if self.service.get() not in ('all', *self.named):
             self.service.set('all')
         self.choices = ['all', *self.named]
-        self.services = owner._combo(top, self.service, self.choices, 12, services.get)
+        self.services = owner._combo(top, self.service, self.choices, 17, services.get)
         self.services.pack(side='right')
-        owner._combo(top, self.span, list(SPANS), 12, lambda n: tr('All time') if n == 'all' else tr('Today') if n == '1' else tr('Last {} days', n)).pack(side='right', padx=(0, 8))
+        spans = owner._combo(top, self.span, list(SPANS), 17, lambda n: tr('All time') if n == 'all' else tr('Today') if n == '1' else tr('Last {} days', n))
+        spans.pack(side='right', padx=(0, 8))
+        self.api = None                                  # the page of the API costs, while it is open
+        owner._framed(top, 'API', self.open_api, len(tr('Back'))).master.pack(side='right', padx=(0, 8))
+        spans.bind('<<ComboboxSelected>>', lambda _e: self.leave(all=True))      # another time, or the same one again
         for var in (self.service, self.span):
             var.trace_add('write', self._choose)
 
@@ -145,12 +173,24 @@ class View:
             self.shares[key] = label(cell, '0', bold=True)
             self.shares[key].pack(side='left')
 
-        self._name_services()
+        self._name_services(NAMES)                       # all of them, for the height
+
+        # the models of one service: name, tokens and share of each
+        self.models, self.cells = tk.Frame(dlg, bg=C['card']), []
+        self.models.pack(fill='x', padx=16, pady=(8, 0))
+        for i in range(MODELS):
+            self.models.columnconfigure(i % 2, weight=1, uniform='model')
+            cell = tk.Frame(self.models, bg=C['card'])
+            cell.grid(row=i // 2, column=i % 2, sticky='w')
+            self.cells.append((cell, label(cell, color='muted'), label(cell, '0', bold=True), label(cell, color='muted')))
+            for text in self.cells[-1][1:]:
+                text.pack(side='left')
 
         cv = self.canvas = tk.Canvas(dlg, bg=C['card'], highlightthickness=0, bd=0)
         cv.pack(fill='both', expand=True, padx=16, pady=(10, 4))
         cv.bind('<Configure>', lambda _e: self.draw())
         cv.bind('<Motion>', self._point)
+        cv.bind('<Button-1>', self._click)
         self.note = label(dlg, bold=True)
         self.note.pack(fill='x', padx=16)
         self.split = label(dlg)
@@ -168,13 +208,32 @@ class View:
             text.config(wraplength=owner._W - px(2 * 18 + 2 * 16 + 6))
         # what only one of the two views shows, with its place: _fill takes it away and puts it back
         self._places = [(w, {**w.pack_info(), 'before': after}) for w, after in (
-            (self.legend, cv), (self.split, self.peak), *((s, s.master.winfo_children()[1]) for s in self.swatches))]
+            (self.legend, cv), (self.split, self.peak), (self.models, cv),
+            *((s, s.master.winfo_children()[1]) for s in self.swatches))]
+        dlg.update_idletasks()                           # now both are there: the height with room for the higher one
+        self._need = dlg.winfo_reqheight() + px(8) - min(self.models.winfo_reqheight() + px(8),
+                                                        self.legend.winfo_reqheight() + self.split.winfo_reqheight() + px(10))
+        self._name_services(self.named)
         self._fill()
         self._place()
-        dlg.update_idletasks()
-        # the height it needs, with room for what only the chart of all services shows
-        self.need = dlg.winfo_reqheight() + px(8) + (0 if self.legend.winfo_manager() else
-                                                     self.legend.winfo_reqheight() + self.split.winfo_reqheight() + px(10))
+
+    @property
+    def need(self):
+        return max(self._need, self.api.need if self.api else 0)
+
+    def open_api(self):
+        if not self.api:
+            import api_chart                             # it draws with this module
+            kept = len(self.owner._words)
+            self.api = api_chart.Page(self, self.owner._api())
+            del self.owner._words[kept:]                 # a new language builds the page again
+            self.owner._fit_height()
+            self.api.frame.focus_set()
+
+    def _close_api(self):
+        if self.api:
+            self.api.close()
+            self.api = None
 
     def _place(self):
         px = self.owner._px
@@ -192,12 +251,15 @@ class View:
         self.count()
         if self._seen != self._state() or self._index() != self._drawn:
             self._fill()
+        if self.owner.__dict__.get('_token_api'):        # it was open in the other style or language
+            self.open_api()
 
     def hide(self):
         """Away, but kept: showing it again takes a moment, building it takes much longer."""
         if self._job:
             self.frame.after_cancel(self._job)
             self._job = None
+        self._close_api()
         self.frame.place_forget()
 
     def recolor(self, C, colors):
@@ -206,6 +268,8 @@ class View:
         for key, mark in self.marks.items():
             mark.config(bg=colors[key][0])
         self._fill()
+        if self.api:
+            self.api._fill()
 
     def open(self):
         return bool(self.frame and self.frame.winfo_exists())
@@ -214,11 +278,14 @@ class View:
         if self.open():
             if self._job:
                 self.frame.after_cancel(self._job)
+            self._close_api()
             self.frame.destroy()
         self.frame = self._job = None
 
     def count(self):
         """Look for new tokens now."""
+        if self.api:
+            self.api.store.refresh(asked=True)
         self.store.start()
         if not self._job:
             self._watch()
@@ -237,25 +304,57 @@ class View:
 
     def _state(self):
         done = self.store.progress
-        return date.today(), self.store.version, None if done is None else int(done * 100), self.store.failed
+        return date.today(), self.store.version, None if done is None else int(done * 100), self.store.failed, self._inside()
 
     def _named(self):
         """The services the list and the key of the colours name."""
         return [k for k in NAMES if k not in IF_USED or any(k in rows for rows in self.store.days.values())]
 
-    def _name_services(self):
-        for column, key in enumerate(NAMES):
-            here = key in self.named
-            self.legend.columnconfigure(column, weight=int(here))      # each as wide as its text, the rest shared out
-            if here:
-                self.keys[key].grid(row=0, column=column, sticky='w')
-            else:
-                self.keys[key].grid_remove()
+    def _name_services(self, named):
+        for column in range(IN_A_ROW):                   # each as wide as its text, the rest shared out
+            self.legend.columnconfigure(column, weight=int(column < len(named)))
+        for key in NAMES:
+            self.keys[key].grid_remove()
+        for i, key in enumerate(named):
+            self.keys[key].grid(row=i // IN_A_ROW, column=i % IN_A_ROW, sticky='w')
 
     def _choose(self, *_):
         self.owner._token_view = (self.service.get(), self.span.get())
         self._day = None
         self._fill()
+
+    # ── inside a bar ───────────────────────────────────────────────────────
+    def _inside(self):
+        """[(first day, how many days)] of the bars that are open, one in the other. Another style keeps it."""
+        return self.owner.__dict__.get('_token_inside', ())
+
+    def _opens(self, i):
+        return not self.hourly and any(self.rows[i])
+
+    def enter(self):
+        """Show what the chosen bar is made of: the hours of a day, or the days of a longer time."""
+        i = self._index()
+        if self._opens(i):
+            self.owner._token_inside = (*self._inside(), (self.dates[i], self.size))
+            self._day = None
+            self._fill()
+
+    def leave(self, all=False):
+        """One step back, with the bar still chosen. False if no bar is open."""
+        if self.api and not all and self.owner._api_home:    # it was opened from the cards
+            return self.owner._close_tokens()
+        if self.api and not all:
+            self._close_api()
+            self.owner._token_api = None
+            self.owner._fit_height()
+            self.frame.focus_set()
+            return True
+        inside = self._inside()
+        if inside:
+            self.owner._token_inside = () if all else inside[:-1]
+            self._day = None if all else inside[-1][0]
+            self._fill()
+        return bool(inside)
 
     def _fill(self):
         self._seen = self._state()
@@ -263,22 +362,27 @@ class View:
             self.named = self._named()
             self.choices[:] = ['all', *self.named]
             self.services.rename()
-            self._name_services()
+            self._name_services(self.named)
         today = date.today()
         span, service = self.span.get(), self.service.get()
-        self.hourly = span == '1'
-        if self.hourly:
-            n = 24
+        inside = self._inside()
+        last, n = today, 0
+        if inside:
+            first, n = inside[-1]
+            last = first + timedelta(days=n - 1)
+        self.hourly = n == 1 or not inside and span == '1'
+        if self.hourly or inside:
+            pass
         elif span == 'all':                              # from the first day with a count
             n = max(7, (today - date.fromisoformat(min(self.store.days, default=today.isoformat()))).days + 1)
         else:
             n = int(span)
         self.size = size = bar_days(n)
-        self.years = n > 300                             # the same day may come twice
+        self.years = (today - last).days + n > 300       # the same day may come twice
         n = -(-n // size) * size
         counts = self.store.hours if self.hourly else self.store.days
-        days = ([datetime(today.year, today.month, today.day, hour) for hour in range(24)] if self.hourly else
-                [today - timedelta(days=i) for i in range(n - 1, -1, -1)])
+        days = ([datetime(last.year, last.month, last.day, hour) for hour in range(24)] if self.hourly else
+                [last - timedelta(days=i) for i in range(n - 1, -1, -1)])
         self.dates = days[::size]                        # the first day of each bar
         self.rows = together(totals(counts, days, service), size)
         single = parts(counts, days, service)
@@ -286,7 +390,7 @@ class View:
         self.highest = max(((sum(row), day) for row, day in zip(single, days)), key=lambda x: x[0])
         self.inks = [pair[0] for pair in self.colors.values()] if service == 'all' else self.colors[service]
         for i, (widget, place) in enumerate(self._places):
-            if (i < 2) == (service == 'all'):
+            if (i < 2) == (service == 'all'):            # the first two belong to the chart of all services
                 widget.pack(**place)
             else:
                 widget.pack_forget()
@@ -296,9 +400,32 @@ class View:
         else:
             for swatch, ink in zip(self.swatches, self.inks):
                 swatch.config(bg=ink)
+            self._name_models([last] if self.hourly else days, service)
+        self.title.config(text=self._name_days(*inside[-1]) if inside else tr('Token usage'))
+        if inside:
+            self.back.master.pack(side='left', padx=(0, 8), before=self.title)
+        else:
+            self.back.master.pack_forget()
         for n, key in enumerate(('input', 'cache', 'output')):
             self.sums[key].config(text=number(sum(row[n] for row in self.rows)))
         self.draw()
+
+    def _name_models(self, dates, service):
+        found = by_model(self.store.days, self.store.models, dates, service)
+        whole = sum(n for _name, n in found)
+        named = [(tr('Unknown model') if name is None else name, n) for name, n in found]
+        if len(named) > MODELS:
+            more = named[MODELS - 1:]
+            named[MODELS - 1:] = [(tr('{} more models', len(more)), sum(n for _name, n in more))]
+        for (cell, name, tokens, share), row in zip(self.cells, named + [None] * MODELS):
+            if row:
+                part = row[1] / whole * 100
+                name.config(text=row[0])
+                tokens.config(text=number(row[1]))
+                share.config(text='<1%' if part < 1 else f'{min(part, 99) if len(named) > 1 else part:.0f}%')
+                cell.grid()
+            else:
+                cell.grid_remove()
 
     def draw(self):
         cv, C, px = self.canvas, self.C, self.owner._px
@@ -359,8 +486,11 @@ class View:
         first = self.dates[i]
         if self.hourly:
             return f'{first:%H:%M} – {first + timedelta(hours=1):%H:%M}'
+        return self._name_days(first, self.size)
+
+    def _name_days(self, first, n):
         name = language.day(first, self.years)
-        return name if self.size == 1 else f'{name} – {language.day(first + timedelta(days=self.size - 1), self.years)}'
+        return name if n == 1 else f'{name} – {language.day(first + timedelta(days=n - 1), self.years)}'
 
     def _tell(self):
         done = self.store.progress
@@ -376,16 +506,19 @@ class View:
             text = tr('Could not read the logs.')
         elif top:
             text = (tr('Highest hour: {}, {} without cache', f'{day:%H:%M}', number(top)) if self.hourly else
-                    tr('Highest day: {}, {} without cache', language.day(day, self.years), number(top)))
+                    tr('Highest day: {}, {} without cache', language.day(day, self.years), number(top))
+                    + ' · ' + tr('Click a day to see its hours.' if self.size == 1 else 'Click a bar to see its days.'))
         else:
             text = ''
         self.peak.config(text=text)
 
     # ── choosing a day ─────────────────────────────────────────────────────
     def _index(self):
-        """The bar the note is about: the one pointed at, else today or this hour."""
+        """The bar the note is about: the one pointed at, else today or this hour, inside a bar the highest one."""
         if self._day in self.dates:
             return self.dates.index(self._day)
+        if self._inside():
+            return max(range(len(self.parts)), key=lambda i: sum(self.parts[i]))
         return datetime.now().hour if self.hourly else len(self.dates) - 1
 
     def _pick(self, i):
@@ -397,7 +530,22 @@ class View:
     def _point(self, event):
         if self._cols and event.x >= self._cols[0]:
             self._pick(int((event.x - self._cols[0]) / self._cols[1]))
+        self.canvas.config(cursor='hand2' if self._cols and event.x >= self._cols[0] and self._opens(self._index()) else '')
+
+    def _click(self, event):
+        self.frame.focus_set()                           # the keys go on from here
+        self._point(event)
+        if self._cols and event.x >= self._cols[0]:
+            self.enter()
 
     def _step(self, event, by):
+        if self.api:
+            if event.widget.winfo_class() not in ('TCombobox', 'Entry'):
+                self.api.step(by)
+            return
         if event.widget.winfo_class() != 'TCombobox':    # there the arrows change the choice
             self._pick(self._index() + by)
+
+    def _open_key(self, event):
+        if not self.api and event.widget.winfo_class() not in ('TCombobox', 'Button'):
+            self.enter()

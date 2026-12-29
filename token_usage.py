@@ -1,20 +1,23 @@
 """How many tokens the AI tools on this computer used per day, counted from their own local logs.
 
-Claude Code, Codex and Mistral Vibe write the counts of every answer into their logs. Those logs can
+Claude Code, Codex and Mistral Vibe write the counts of every answer into their logs, OpenCode and Hermes
+into a database of their own. Those logs can
 take gigabytes, so each file is read once and later only from where the last reading stopped. The
 counts stay when a tool deletes its old logs. Antigravity and Cursor keep no counts themselves, and
 Pixel AI Orchestra runs Claude Code and Codex without a session log: those counts come from Orchestra's
 records of the calls it made. Orchestra in turn gets the totals of every service (share). What is
-kept (clawus-tokens.db beside the program): a hash per answer, its time and three numbers. No text, no
-project names, no paths. Nothing is estimated: a tool without counts in its logs is left out. A damaged
+kept (clawus-tokens.db beside the program): a hash per answer, its time, three numbers and the name of
+the model. No text, no project names, no paths. Nothing is estimated: a tool without counts in its logs is left out. A damaged
 file is not thrown away, it may hold counts whose logs are gone: the newest one stays as
 clawus-tokens-damaged-<date>.db.
 
 The counting runs in a process of its own ("--count-tokens"): inside ClaWus it made every click wait.
 """
+import functools
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -26,14 +29,14 @@ from pathlib import Path
 import collectors
 import office_bridge
 
-SERVICES = ('claude', 'codex', 'mistral', 'antigravity', 'cursor')
+SERVICES = ('claude', 'codex', 'mistral', 'antigravity', 'cursor', 'opencode', 'hermes')
 # Orchestra's name for a service: ours. Mistral is not read there: Vibe logs Orchestra's calls like any other,
 # so they would count twice. The others leave no log of them.
 ORCHESTRA = {'google': 'antigravity', 'cursor': 'cursor', 'claude': 'claude', 'codex': 'codex'}
 SHARE_DAYS = 370                    # days that Orchestra gets one by one; the older ones as one sum
 COUNT_EVERY = 600                   # seconds between counts for Orchestra
 SINCE = 1_672_531_200               # 2023: none of the tools is older, an earlier time is a wrong clock
-_FORMAT = 1                         # 0 kept only the last 32 days
+_FORMAT = 2                         # 0 kept only the last 32 days, 1 no models
 _COMMIT_EVERY = 1.0
 _CHUNK = 4_000_000
 
@@ -55,6 +58,12 @@ def _count(value):
     return max(0, int(value)) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
 
 
+def _model(name):
+    """The bare name of a model: no folder or provider before it, no date or "[1m]" behind it. None if it is not one."""
+    found = re.match(r'[A-Za-z0-9][\w.:+-]*', re.split(r'[\\/]', name)[-1]) if isinstance(name, str) else None
+    return re.sub(r'-20\d{6}$', '', found[0])[:64] if found else None
+
+
 def _claude(d, _file):
     msg = d.get('message')
     use = msg.get('usage') if isinstance(msg, dict) else None
@@ -63,7 +72,7 @@ def _claude(d, _file):
     # input that is written to the cache is still input; only what is read back from it is apart
     return ('claude:' + str(msg['id']), collectors._parse_ts(d.get('timestamp')),
             _count(use.get('input_tokens')) + _count(use.get('cache_creation_input_tokens')),
-            _count(use.get('cache_read_input_tokens')), _count(use.get('output_tokens')))
+            _count(use.get('cache_read_input_tokens')), _count(use.get('output_tokens')), _model(msg.get('model')))
 
 
 def _openai(use):
@@ -77,19 +86,23 @@ def _codex(d, file):
     if not isinstance(pl, dict):
         return None
     ts = collectors._parse_ts(d.get('timestamp'))
-    if d.get('type') == 'token_usage_record':
+    if d.get('type') == 'turn_context':              # the events below do not name the model
+        file['model'] = _model(pl.get('model'))
+    elif d.get('type') == 'token_usage_record':
         if isinstance(pl.get('usage'), dict) and pl.get('response_id'):
             file['records'] = True
-            return ('codex:' + str(pl['response_id']), ts, *_openai(pl['usage']))
+            return ('codex:' + str(pl['response_id']), ts, *_openai(pl['usage']),
+                    _model(pl.get('model')) or file['model'])
     elif pl.get('type') == 'token_count' and not file['records']:      # Codex versions without the records
         info = pl.get('info')
         last, total = (info.get(k) for k in ('last_token_usage', 'total_token_usage')) if isinstance(info, dict) else (0, 0)
         if isinstance(last, dict) and isinstance(total, dict):         # the same total again is a repeat
-            return (f"codex:{file['id']}:{total.get('total_tokens')}", ts, *_openai(last))
+            return (f"codex:{file['id']}:{total.get('total_tokens')}", ts, *_openai(last), file['model'])
     return None
 
 
-LOGS = {'claude': (b'"usage"', _claude), 'codex': (b'"token_', _codex)}
+# {service: (what a line worth reading holds, its reader)}
+LOGS = {'claude': (re.compile(b'"usage"'), _claude), 'codex': (re.compile(b'"t(?:oken_|urn_context")'), _codex)}
 
 
 def _bases():
@@ -103,6 +116,48 @@ def _ledgers():
     """Where Pixel AI Orchestra keeps its calls, under its name of today and the one before."""
     base = Path(os.environ.get('APPDATA') or collectors.HOME / 'AppData' / 'Roaming')
     return [base / name / 'pixel-office' / 'office.sqlite' for name in ('Pixel AI Orchestra', 'Test Orchestra')]
+
+
+def _opencode_files():
+    """OpenCode's databases: its own, one per release channel, or the one OPENCODE_DB names."""
+    base = Path(os.environ.get('XDG_DATA_HOME') or collectors.HOME / '.local' / 'share') / 'opencode'
+    named = os.environ.get('OPENCODE_DB')
+    return sorted({*base.glob('opencode*.db'), *([base / named] if named and named != ':memory:' else [])})
+
+
+def _hermes_files():
+    """The database of Hermes and those of its profiles."""
+    local = Path(os.environ.get('LOCALAPPDATA') or collectors.HOME / 'AppData' / 'Local')
+    bases = ([Path(os.environ['HERMES_HOME'])] if os.environ.get('HERMES_HOME') else
+             [local / ('hermes' + os.environ.get('HERMES_DATA_DIR_SUFFIX', '')), collectors.HOME / '.hermes'])
+    return [path for base in bases for path in (base / 'state.db', *sorted(base.glob('profiles/*/state.db')))]
+
+
+def _codex_models():
+    """{file id: model} from Codex's own list of its sessions. It outlives a log that was deleted."""
+    found = {}
+    lists = _bases()['codex'].parent.glob('state_*.sqlite')
+    for path in sorted(lists, key=lambda p: int(re.sub(r'\D', '', p.stem) or 0)):         # the newest version last: it wins
+        try:
+            db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
+            try:
+                for log, model in db.execute('SELECT rollout_path, model FROM threads'):
+                    if isinstance(log, str) and _model(model):
+                        found[_hash(str(Path(log.removeprefix('\\\\?\\'))))] = _model(model)
+            finally:
+                db.close()
+        except sqlite3.Error as exc:                 # busy, or another version's: the model stays unknown
+            collectors._dbg(f'codex sessions failed: {type(exc).__name__}')
+    return found
+
+
+def _vibe_model(summary):
+    """(alias, model) from the session's meta.json. Its summary holds only the alias, and only if one was picked."""
+    try:
+        config = json.loads(summary.with_name('meta.json').read_text(encoding='utf-8'))['config']
+        return _model(config.get('active_model')), _model(config.get('model_name'))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None, None                            # sessions before November 2026 name it nowhere
 
 
 def _files(since):
@@ -132,8 +187,9 @@ class Store:
     def __init__(self, path=None):
         self.path = path
         self.days = {}              # {'2026-12-25': {'claude': (input, cache, output)}}
-        self.hours = {}             # the same for today, {'2026-12-25T14:00:00': ...}
-        self.version = 0            # goes up with every new `days` or `hours`
+        self.hours = {}             # the same per hour, {'2026-12-25T14:00:00': ...}
+        self.models = {}            # {'2026-12-25': {'claude': {model: input + output}}}, only the answers whose log names it
+        self.version = 0            # goes up with every new result
         self.progress = None        # 0..1 while counting
         self.failed = False
         self.asked = None           # when share() last had it count
@@ -178,15 +234,16 @@ class Store:
         try:
             db = sqlite3.connect(path, timeout=.2)
             try:
-                found = db.execute('SELECT * FROM result').fetchone()      # an older file has no hours
+                found = db.execute('SELECT * FROM result').fetchone()      # an older file has no hours or models
             finally:
                 db.close()
             if found:
                 self.progress = found[1]
                 days, hours = ({at: {k: tuple(v) for k, v in rows.items()} for at, rows in json.loads(text or '{}').items()}
                                for text in (*found[2:4], '')[:2])
-                if (days, hours) != (self.days, self.hours):
-                    self.days, self.hours = days, hours
+                models = json.loads(found[4] or '{}') if len(found) > 4 else {}
+                if (days, hours, models) != (self.days, self.hours, self.models):
+                    self.days, self.hours, self.models = days, hours, models
                     self.version += 1
         except (sqlite3.Error, ValueError):             # being written, new or damaged: work() sees to it
             pass
@@ -243,9 +300,10 @@ def work(path, parent=None):
         k32 = ctypes.WinDLL('kernel32')
         k32.OpenProcess.restype = ctypes.c_void_p
         handle = k32.OpenProcess(0x100000, False, int(parent))              # SYNCHRONIZE
-        if handle:
-            threading.Thread(target=lambda: (k32.WaitForSingleObject(ctypes.c_void_p(handle), 0xFFFFFFFF),
-                                             os._exit(1)), daemon=True).start()
+        if not handle:                                      # ClaWus ended while this process was starting
+            return 1
+        threading.Thread(target=lambda: (k32.WaitForSingleObject(ctypes.c_void_p(handle), 0xFFFFFFFF),
+                                         os._exit(1)), daemon=True).start()
     try:
         try:
             Counter(path).read()
@@ -263,7 +321,7 @@ def work(path, parent=None):
 class Counter:
     def __init__(self, path):
         self.path = path
-        self.days, self.hours = {}, {}
+        self.days, self.hours, self.models = {}, {}, {}
         self.progress = 0
 
     def read(self):
@@ -274,22 +332,30 @@ class Counter:
                 'CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, read INTEGER, changed INTEGER, records INTEGER);'
                 'CREATE TABLE IF NOT EXISTS answers(id INTEGER PRIMARY KEY, at INTEGER, service TEXT, input INTEGER,'
                 ' cache INTEGER, output INTEGER, file INTEGER);'
+                'CREATE TABLE IF NOT EXISTS names(id INTEGER PRIMARY KEY, model TEXT);'     # apart: older versions still count
                 'CREATE TABLE IF NOT EXISTS result(id INTEGER PRIMARY KEY, progress REAL, days TEXT, hours TEXT);')
             if db.execute('PRAGMA user_version').fetchone()[0] != _FORMAT:
                 db.execute('DELETE FROM files')          # read every log once more for its older answers
                 db.execute(f'PRAGMA user_version={_FORMAT}')
-            if 'tail' not in [c[1] for c in db.execute('PRAGMA table_info(files)')]:
-                db.execute('ALTER TABLE files ADD COLUMN tail INTEGER')
-            if 'hours' not in [c[1] for c in db.execute('PRAGMA table_info(result)')]:
-                db.execute('ALTER TABLE result ADD COLUMN hours TEXT')
-            known = {row[0]: row[1:] for row in db.execute('SELECT * FROM files')}
+            for table, column, kind in (('files', 'tail', 'INTEGER'), ('files', 'model', 'TEXT'),
+                                        ('result', 'hours', 'TEXT'), ('result', 'models', 'TEXT')):
+                if column not in [c[1] for c in db.execute(f'PRAGMA table_info({table})')]:
+                    db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
+            # the names Vibe's settings give to a model; without the table every session is read once more for them
+            unread = not db.execute("SELECT 1 FROM sqlite_master WHERE name='aliases'").fetchone()
+            db.execute('CREATE TABLE IF NOT EXISTS aliases(alias TEXT, model TEXT, PRIMARY KEY(alias, model))')
+            known = {row[0]: row[1:] for row in db.execute('SELECT id, read, changed, records, tail, model FROM files')}
             self._orchestra(db, since)
+            self._databases(db, since)
             if db.execute('SELECT 1 FROM answers LIMIT 1').fetchone():
                 self._publish(db)
             todo = []
+            sessions = {}
             for service, path, size, changed in _files(since):
+                if service == 'mistral':
+                    sessions[_hash(str(path))] = path
                 old = known.get(_hash(str(path)))
-                if not old or old[1] != changed or service != 'mistral' and size != old[0]:
+                if not old or old[1] != changed or (unread if service == 'mistral' else size != old[0]):
                     todo.append((service, path, size, changed, old))
             total = sum(max(1, size - (old[0] if old and size >= old[0] else 0)) for _s, _p, size, _c, old in todo) or 1
             done, shown = 0, time.monotonic()
@@ -297,7 +363,8 @@ class Counter:
                 start = old[0] if old and size >= old[0] else 0
                 if start and service != 'mistral' and old[3] is not None and old[3] != self._tail(path, start):
                     start = 0                        # another log under the same name
-                state = dict(id=_hash(str(path)), path=None if service == 'mistral' else path, records=bool(old and old[2] and start))
+                state = dict(id=_hash(str(path)), path=None if service == 'mistral' else path, records=bool(old and old[2] and start),
+                             model=old[4] if old and start else None)
                 try:
                     if service == 'mistral':
                         end = self._session(db, path, size, since)
@@ -314,9 +381,21 @@ class Counter:
                 self._save(db, state, end, changed)
                 done += max(1, size - start)
                 self.progress = min(1, done / total)
+            listed = functools.cache(_codex_models)      # read only if an answer has no name
+            self._name(db, 'codex', lambda file: listed().get(file))
+            # asked at every count: Vibe may write the name after the summary was read
+            self._name(db, 'mistral', lambda file: file in sessions and next(filter(None, reversed(_vibe_model(sessions[file]))), None))
             self._publish(db)
         finally:
             db.close()
+
+    @staticmethod
+    def _name(db, service, find):
+        """Give the answers without a model the one find(file id) knows for their log. A name from the log itself stays."""
+        for file, in db.execute('SELECT DISTINCT file FROM answers WHERE service=? AND id NOT IN (SELECT id FROM names)', (service,)).fetchall():
+            model = find(file)
+            if model:
+                db.execute('INSERT OR IGNORE INTO names SELECT id, ? FROM answers WHERE service=? AND file=?', (model, service, file))
 
     @staticmethod
     def _tail(path, end):
@@ -330,26 +409,32 @@ class Counter:
 
     def _save(self, db, state, end, changed):
         changed = changed or int(time.time() * 1e9)
-        db.execute('INSERT OR REPLACE INTO files(id, read, changed, records, tail) VALUES(?,?,?,?,?)', (
-            state['id'], end, changed, state['records'], self._tail(state['path'], end) if state['path'] else None))
+        db.execute('INSERT OR REPLACE INTO files(id, read, changed, records, tail, model) VALUES(?,?,?,?,?,?)', (
+            state['id'], end, changed, state['records'], self._tail(state['path'], end) if state['path'] else None, state['model']))
 
     def _publish(self, db):
-        def sums(name, where=''):
-            found = {}
-            for at, service, *counts in db.execute(
-                    f"SELECT strftime('{name}', at, 'unixepoch', 'localtime'), service, sum(input), sum(cache), sum(output)"
-                    f' FROM answers {where} GROUP BY 1, 2'):
-                found.setdefault(at, {})[service] = tuple(counts)
-            return found
-        self.days = sums('%Y-%m-%d')
-        self.hours = sums('%Y-%m-%dT%H:00:00', "WHERE date(at, 'unixepoch', 'localtime') = date('now', 'localtime')")
-        db.execute('INSERT OR REPLACE INTO result(id, progress, days, hours) VALUES(1,?,?,?)',
-                   (self.progress, json.dumps(self.days), json.dumps(self.hours)))
+        self.days, self.hours, self.models = {}, {}, {}
+        # one line per model: an alias counts as its model, unless it stood for two
+        real = dict(db.execute('SELECT alias, min(model) FROM aliases GROUP BY alias HAVING count(*)=1'))
+        # by quarters of an hour, the smallest step between time zones: SQLite's own local time is slow
+        for at, service, model, *counts in db.execute(
+                'SELECT at / 900 * 900, service, model, sum(input), sum(cache),'
+                ' sum(output) FROM answers LEFT JOIN names USING(id) GROUP BY 1, 2, 3'):
+            hour = time.strftime('%Y-%m-%dT%H:00:00', time.localtime(at))
+            for found, at in (self.days, hour[:10]), (self.hours, hour):
+                row = found.setdefault(at, {})
+                row[service] = tuple(map(sum, zip(row.get(service, (0, 0, 0)), counts)))
+            if model:
+                model = real.get(model, model) if service == 'mistral' else model
+                row = self.models.setdefault(hour[:10], {}).setdefault(service, {})
+                row[model] = row.get(model, 0) + counts[0] + counts[2]
+        db.execute('INSERT OR REPLACE INTO result(id, progress, days, hours, models) VALUES(1,?,?,?,?)',
+                   (self.progress, *map(json.dumps, (self.days, self.hours, self.models))))
         db.commit()
 
     @staticmethod
     def _add(db, service, answer, file, since):
-        key, at, *counts = answer
+        key, at, *counts, model = answer
         if at is None or not any(counts):
             return
         at = _epoch(at)
@@ -359,6 +444,8 @@ class Counter:
         db.execute('INSERT INTO answers VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET at=min(at,excluded.at),'
                    ' input=max(input,excluded.input), cache=max(cache,excluded.cache), output=max(output,excluded.output)',
                    (_hash(key), int(at), service, *counts, file))
+        if model:
+            db.execute('INSERT OR REPLACE INTO names VALUES(?,?)', (_hash(key), model))
 
     def _lines(self, db, service, path, start, state, since):
         """Count the lines after `start`; yields how far it is. An unfinished last line waits."""
@@ -376,11 +463,11 @@ class Counter:
                         break
                     rest, size = data, size * 2      # a line longer than this: read on
                     continue
-                at = data.find(needle, 0, end)
-                while at >= 0:                       # only the lines with counts are looked at
-                    stop = data.index(b'\n', at)
-                    self._line(db, service, parse, data[data.rfind(b'\n', 0, at) + 1:stop], state, since)
-                    at = data.find(needle, stop, end)
+                found = needle.search(data, 0, end)
+                while found:                         # only the lines with counts are looked at
+                    stop = data.index(b'\n', found.start())
+                    self._line(db, service, parse, data[data.rfind(b'\n', 0, found.start()) + 1:stop], state, since)
+                    found = needle.search(data, stop, end)
                 off += end
                 rest, size = data[end:], _CHUNK
                 if not more:
@@ -400,7 +487,7 @@ class Counter:
         if answer and state['records'] and not before and answer[1] is not None:
             # Records from here on. Only the event of this same answer goes; earlier answers have no record.
             db.execute('DELETE FROM answers WHERE file=? AND service=? AND input=? AND cache=? AND output=?'
-                       ' AND abs(at-?)<=60', (state['id'], service, *answer[2:], int(_epoch(answer[1]))))
+                       ' AND abs(at-?)<=60', (state['id'], service, *answer[2:5], int(_epoch(answer[1]))))
         if answer:
             self._add(db, service, answer, state['id'], since)
 
@@ -414,27 +501,96 @@ class Counter:
                 try:
                     calls = ledger.execute(
                         "SELECT id, pool, at, json_extract(data, '$.meter.in'), json_extract(data, '$.meter.cached'),"
-                        " json_extract(data, '$.meter.out') FROM attempts WHERE mode='live' AND ended IS NOT NULL"
+                        " json_extract(data, '$.meter.out'), json_extract(data, '$.model') FROM attempts WHERE mode='live' AND ended IS NOT NULL"
                         " AND json_extract(data, '$.meter.source')='reported'").fetchall()
                 finally:
                     ledger.close()
             except sqlite3.Error as exc:             # busy, or another version's: the logs still count
                 collectors._dbg(f'orchestra tokens failed: {type(exc).__name__}')
                 continue
-            for key, pool, at, given, cached, out in calls:
+            for key, pool, at, given, cached, out, model in calls:
                 if pool in ORCHESTRA and _count(at):
                     counts = _openai(dict(input_tokens=given, cached_input_tokens=cached, output_tokens=out))
-                    self._add(db, ORCHESTRA[pool], (f'orchestra:{key}', at / 1000, *counts), _hash(str(path)), since)
+                    self._add(db, ORCHESTRA[pool], (f'orchestra:{key}', at / 1000, *counts, _model(model)), _hash(str(path)), since)
+
+    # OpenCode's answers of today's version and of the one before. An answer that was carried over keeps its id.
+    # A fork copies the answers before it, under new ids: only those made in it count.
+    _OPENCODE = (
+        ("SELECT m.id, m.time_created, m.data FROM session_message m LEFT JOIN session_v2 s ON s.id=m.session_id"
+         " WHERE m.type IN ('assistant', 'compaction') AND (s.fork_session_id IS NULL OR m.time_created >= s.time_created)"),
+        "SELECT id, time_created, data FROM message")
+    # Hermes keeps one total per session and model, which grows; versions before it one per session
+    _HERMES = (
+        ("SELECT session_id || ':' || coalesce(model, '') || ':' || coalesce(billing_provider, '') || ':' || coalesce(billing_base_url, '')"
+         " || ':' || coalesce(billing_mode, '') || ':' || coalesce(task, ''), first_seen, input_tokens, cache_write_tokens,"
+         " cache_read_tokens, output_tokens, model, session_id FROM session_model_usage"),
+        ("SELECT id, started_at, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, model, id FROM sessions"))
+
+    def _databases(self, db, since):
+        """The answers of OpenCode and Hermes, whose databases also hold every chat: only counts are taken."""
+        for path in _opencode_files():
+            for rows in self._ask(path, self._OPENCODE):
+                for key, at, data in rows:
+                    try:
+                        d = json.loads(data)
+                        use, model = d.get('tokens'), d.get('model')
+                        if not isinstance(use, dict) or not _count(at) or d.get('role', 'assistant') != 'assistant':
+                            continue
+                        cache = use.get('cache') if isinstance(use.get('cache'), dict) else {}
+                        self._add(db, 'opencode', (
+                            f'opencode:{key}', at / 1000, _count(use.get('input')) + _count(cache.get('write')), _count(cache.get('read')),
+                            _count(use.get('output')) + _count(use.get('reasoning')),
+                            _model(model.get('id') or model.get('modelID') if isinstance(model, dict) else d.get('modelID'))), _hash(str(path)), since)
+                    except (ValueError, TypeError, AttributeError):
+                        pass                             # one odd answer
+        for path in _hermes_files():
+            split = set()                                # sessions whose totals are known per model
+            for rows in self._ask(path, self._HERMES):
+                seen = set()
+                for key, at, given, written, cached, out, model, session in rows:
+                    if session not in split and _count(at):
+                        seen.add(session)
+                        self._add(db, 'hermes', (f'hermes:{key}', at, _count(given) + _count(written), _count(cached), _count(out),
+                                                 _model(model)), _hash(str(path)), since)
+                split |= seen
+
+    @staticmethod
+    def _ask(path, queries):
+        """The rows of each query on another program's database. One that its version cannot answer gives none."""
+        if not path.is_file():
+            return
+        try:
+            other = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
+        except sqlite3.Error:
+            return
+        try:
+            for query in queries:
+                try:
+                    rows = other.execute(query).fetchall()
+                except sqlite3.Error as exc:             # no such table, busy or damaged
+                    if 'no such' not in str(exc):
+                        collectors._dbg(f'{path.stem} tokens failed: {type(exc).__name__}')
+                    rows = []
+                yield rows
+        finally:
+            other.close()
 
     def _session(self, db, path, size, since):
         """Mistral Vibe keeps one total per session, rewritten as it grows; it counts on the day it began."""
         try:
             d = json.loads(path.read_text(encoding='utf-8'))
-            s = d.get('entry', d)['session']
+            entry = d.get('entry', d)
+            s, about = entry['session'], entry.get('metadata')
             use = s['tokenUsage']
             counts = _openai(dict(input_tokens=use.get('inputTokens'), cached_input_tokens=use.get('cachedInputTokens'),
                                   output_tokens=use.get('outputTokens')))
-            self._add(db, 'mistral', ('mistral:' + str(s['id']), s['createdAt'] / 1000, *counts), _hash(str(path)), since)
+            picked = _model(about.get('active_model') if isinstance(about, dict) else None)
+            alias, model = _vibe_model(path)
+            if model:
+                db.executemany('INSERT OR IGNORE INTO aliases VALUES(?,?)', [(alias or model, model), (model, model)])
+            if not model or picked not in (None, alias):
+                model = picked                       # the two files are of different moments: the summary counts
+            self._add(db, 'mistral', ('mistral:' + str(s['id']), s['createdAt'] / 1000, *counts, model), _hash(str(path)), since)
         except (ValueError, KeyError, TypeError, AttributeError):
             pass                                     # a session without counts
         return size

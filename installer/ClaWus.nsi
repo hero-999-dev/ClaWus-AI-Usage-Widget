@@ -1,5 +1,5 @@
 ; ClaWus setup. Build:
-;   makensis /INPUTCHARSET UTF8 /DVERSION=2.18.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
+;   makensis /INPUTCHARSET UTF8 /DVERSION=2.19.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
 ; For the current user only, so no administrator rights. An update keeps settings.json.
 Unicode true
 !include MUI2.nsh
@@ -149,6 +149,26 @@ Section Uninstall
   Delete "$INSTDIR\clawus-fault.log"
   Delete "$INSTDIR\clawus-claude-snapshot.json"
   Delete "$INSTDIR\clawus-tokens-damaged-*"
+  Delete "$INSTDIR\clawus-api.json"
+  Delete "$INSTDIR\clawus-api.tmp"
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API claude"'      ; the keys of connected APIs
+  Pop $0
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API openai"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API openrouter"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API deepseek"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API kimi"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API mistral"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API together"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API vercel"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API xai"'
+  Pop $0
   StrCpy $2 no
   ${If} ${FileExists} "$INSTDIR\clawus-tokens.db"
   ${AndIf} ${Cmd} `MessageBox MB_YESNO|MB_ICONQUESTION "$(Keep)" /SD IDNO IDYES`

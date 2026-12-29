@@ -166,12 +166,36 @@ def _design(w):
     return opts, font, manager, place, gaps
 
 
+BOX = 24                    # the height of every button, drop-down and entry field
+
+
+def box(parent, make, scale=1, **frame):
+    """What `make(frame)` builds, in a frame of the shared height; `.master` is what goes into the layout.
+    Placed, not packed: Tk gives the three kinds, and every font, a height of their own."""
+    outer = tk.Frame(parent, **frame)
+    inner = make(outer)
+    inner.place(x=0, y=0, relwidth=1, relheight=1)
+    outer._box = inner, scale
+    fit_box(outer)
+    return inner
+
+
+def fit_box(outer, scale=None):
+    """After another text, font or scale: as wide as its content asks for."""
+    inner, old = outer._box
+    scale = scale or old
+    outer._box = inner, scale
+    outer.configure(width=inner.winfo_reqwidth() + 2 * _number(outer.cget('padx')), height=px(BOX, scale))
+
+
 def scale_tree(top, scale, images=None):
     """Give everything under `top` its size at `scale`. `images`: old picture name → new picture."""
-    stack = [top]
+    stack, boxes = [top], []
     while stack:
         w = stack.pop()
         stack.extend(w.winfo_children())
+        if '_box' in w.__dict__:
+            boxes.append(w)
         design = w.__dict__.get('_design')
         if design is None:
             if scale == 1:                   # built at 100% and shown at 100%
@@ -195,3 +219,5 @@ def scale_tree(top, scale, images=None):
                 **{side: tuple(px(v, scale) for v in pair) for side, pair in place.items()})
         for col, gap in gaps.items():
             w.columnconfigure(col, minsize=px(gap, scale))
+    for w in boxes:                          # last: their content has its font now
+        fit_box(w, scale)
