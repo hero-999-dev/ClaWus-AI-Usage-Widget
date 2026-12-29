@@ -1,6 +1,6 @@
 # ClaWus 2.19.0
 
-See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window.
+See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window, and what your own API costs if you connect a key.
 
 **[Download for Windows](https://github.com/hero-999-dev/ClaWus-AI-Usage-Widget/releases/latest)** · [Guide in eight languages](https://hero-999-dev.github.io/ClaWus-AI-Usage-Widget/)
 
@@ -10,9 +10,11 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 ![Windows](https://img.shields.io/badge/Windows-175ed0?style=flat-square)
 [![Support the dev](https://img.shields.io/badge/Support%20the%20dev-ffdd00?style=flat-square&logo=buymeacoffee&logoColor=000000)](https://buymeacoffee.com/hero999)
 
-![The ClaWus window with four services and example numbers](screenshot.png)
+![The ClaWus window with four subscriptions, two API cards and example numbers](screenshot.png)
 
 ![The token chart of the last 30 days with example numbers](screenshot-tokens.png)
+
+![The page with the API costs of a month, with example numbers](screenshot-api.png)
 
 *The numbers in the pictures are made up.* Cursor and Antigravity appear in the token chart only when you use them through Pixel AI Orchestra.
 
@@ -133,6 +135,7 @@ ClaWus asks GitHub for a newer release half a minute after its start and then da
 | `model_list.py` | Names of the models each tool offers, for the feed |
 | `language.py` | The words of the app in eight languages |
 | `pace.py` | Pace of a limit and which readings deserve a message |
+| `screens.py` | The clicked screen, its scaling and the check of the tray icon |
 | `updater.py` | Newer release: find, download, verify, start the Setup |
 | `settings.json` | Local preferences, schema 5 |
 | `clawus-claude-snapshot.json` | Last successful Claude reading |
@@ -147,7 +150,7 @@ ClaWus asks GitHub for a newer release half a minute after its start and then da
 | `.github/workflows/release.yml` | Started by hand: tests, builds and tries the setup; on a `v*` tag it also publishes the release |
 | `.github/workflows/tests.yml` | Runs the tests on every push to `main` and on pull requests |
 | `site/index.html`, `.github/workflows/pages.yml` | The public guide and its publishing on GitHub Pages |
-| `screenshot.png`, `screenshot-tokens.png` | The pictures above, with made-up numbers |
+| `screenshot.png`, `screenshot-tokens.png`, `screenshot-api.png` | The pictures above, with made-up numbers |
 | `logo.ico`, `logo.png`, `logo-small.png`, `ClaWus.exe` + `_internal/` | Tray branding and bundled Windows application |
 
 ### Run and build
