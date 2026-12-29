@@ -35,7 +35,7 @@ def drop_snapshot():
         pass
 
 
-VERSION = '2.19.0'
+VERSION = '2.20.0'
 
 
 LOG_MAX = 256 * 1024                # bytes
@@ -662,12 +662,24 @@ def codex_usage():
 _cursor_cache = {'at': 0.0, 'data': None}
 
 
+def _cursor_own():
+    """The token of ClaWus's own sign-in, or None. The Orchestra copy of this file comes without that module."""
+    try:
+        import cursor_login
+    except ImportError:
+        return None
+    return cursor_login.token()
+
+
 def _cursor_token():
     """Use the signed-in Cursor CLI's own login. No browser cookies or token refresh here.
 
     A CLI login takes precedence, even if it is temporarily unreadable. Mixing
     the IDE's billing with a different CLI user's generation would be misleading.
     """
+    own = _cursor_own()                  # the user signed in here on purpose
+    if own:
+        return own, None
     base = os.environ.get('APPDATA')
     if not base or not Path(base).is_absolute():
         return None, None
@@ -1105,7 +1117,8 @@ def login_state():
             with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=1)) as con:
                 editor = con.execute("SELECT value FROM ItemTable WHERE key="
                                      "'cursorAuth/accessToken'").fetchone()
-        return cli + repr(editor) if cli or editor else None
+        own = _cursor_own() or ''
+        return own + cli + repr(editor) if own or cli or editor else None
 
     def antigravity():
         agy = _agy_binary()

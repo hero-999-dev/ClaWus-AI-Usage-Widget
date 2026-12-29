@@ -1,7 +1,9 @@
 Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop shortcut if you like. No administrator rights needed.
 
 - The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity) and shows a card for each. **Add** brings in the others, by hand if need be.
-- Cursor: newer versions of Cursor lock their sign-in, so ClaWus cannot read the usage. The card says so, and you can enter the numbers by hand.
+- Cursor: newer versions of Cursor lock their own sign-in. The card then says **Sign in required**, and one click opens Cursor's page in your browser. You can also enter the numbers by hand.
+- New in 2.20.0: the Cursor card says **Sign in required** when ClaWus cannot read your usage. **Sign in** opens Cursor's page in your browser. ClaWus keeps this sign-in encrypted for your Windows user and sends it only to Cursor; **Sign out** on the card deletes it from this computer. Cursor does not document this way to sign in, so it can stop working.
+- Changed in 2.20.0: Cursor's **Total** no longer shows the dollars included in the plan beside a percentage that counts more than them. Rest the mouse on the bar to see them.
 - New in 2.19.0: cards for the costs of your API, such as **Claude API**, beside your subscriptions. Click **Add**, then **API**, and connect a key of Claude, OpenAI, OpenRouter, Together AI, xAI, Mistral, DeepSeek, Kimi or Vercel AI. Depending on the provider you see the costs of this month, your limit or your balance, renewed once an hour. Claude and OpenAI need an Admin key of an organization. This part was tried with made-up data, not yet with real accounts: if a number looks wrong, please open an issue.
 - New in 2.19.0: an API key is encrypted for your Windows user and kept in the Windows Credential Manager of your computer. It goes only to its own provider. **Delete key** removes it from the computer.
 - New in 2.19.0: the first start asks whether you use subscriptions, an API or both. Change it later under **Shown cards** in the right-click menu of the tray icon.

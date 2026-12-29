@@ -35,6 +35,13 @@ def amount(value, left=False):
     return f"{m['currency']} {show(max(0, m['cap'] - m['used']) if left else m['used'])}/{show(m['cap'])}"
 
 
+def same_measure(pct, money):
+    """Does this money say the same as the percentage beside it? Cursor's dollars are only those included in the
+    plan, its percentage also counts the bonus use, so the dollars can be gone at 20%."""
+    m = bridge.budget(money)
+    return bool(m and m['cap']) and abs(min(m['used'] / m['cap'], 1) * 100 - min(pct, 100)) <= 2
+
+
 def as_local(stamp, hours):
     if not stamp:
         return None
@@ -94,7 +101,8 @@ def summary(snapshot, *, now=None, tz=0):
                 expired += 1
             rows.append(dict(
                 name=label, scope=SCOPES.get(w['scope'], w['scope'].title()), period=PERIODS[w['period']],
-                used=w['used'], money=amount(w.get('money')), reset=as_local(reset, tz),
+                used=w['used'], money='' if name == 'cursor' and not same_measure(w['used'], w.get('money'))
+                else amount(w.get('money')), reset=as_local(reset, tz),
                 observed=as_local(observed, tz), fresh=current, state=state, provider=name))
     return dict(rows=rows, sources=len(available), count=recent, stale=expired,
                 at=as_local(latest, tz), next=(as_local(upcoming[0], tz), upcoming[1]) if upcoming else None)

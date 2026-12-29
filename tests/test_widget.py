@@ -105,7 +105,7 @@ class RemoteWindows(unittest.TestCase):
         res = widget.compute_service('cursor', _cfg(), now_l, now_l, remote=rem)
         for w, _ in widget.WINDOWS:
             self.assertTrue(res[w]['na'])
-            self.assertIn('open Cursor', res[w]['note'])
+            self.assertEqual(res[w]['note'], widget.SIGN_IN)
 
 
 class Colors(unittest.TestCase):

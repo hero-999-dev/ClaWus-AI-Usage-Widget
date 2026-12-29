@@ -1,4 +1,4 @@
-# ClaWus 2.19.0
+# ClaWus 2.20.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window, and what your own API costs if you connect a key.
 
@@ -28,7 +28,7 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 - Finds the services that are signed in on your computer.
 - Tells you when a new version is out and installs it when you click **Update**.
 
-**Cursor:** newer versions of Cursor lock their sign-in, so ClaWus cannot read the usage. The card says so, and you can enter the numbers by hand. With an older sign-in the monthly usage is read.
+**Cursor:** newer versions of Cursor lock their own sign-in. The card then says **Sign in required**: click **Sign in**, confirm on Cursor’s page in your browser, and ClaWus reads the monthly usage. You can also enter the numbers by hand.
 
 **Antigravity:** ClaWus reads its limits only through Antigravity's own command-line program, `agy`. Without it the card says **needs agy**, and you can enter the numbers by hand.
 
@@ -59,7 +59,7 @@ A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settin
 
 The first start shows what ClaWus reads, whom it asks and what it never sends. To read it again, right-click the tray icon and choose **What ClaWus reads**.
 
-ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are, and ClaWus renews none of them. It asks Anthropic, Mistral and Cursor itself. Codex is read through its own program or from its session files, Antigravity only through its own program, `agy`. ClaWus does not contact Google itself, and OpenAI only if you connect an API key. It looks at the stored Codex login only to find the service, and at both stored logins to notice a change of account. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number. The token chart is counted from the logs on your computer and from Pixel AI Orchestra's records, if you have it, and from the databases of OpenCode and Hermes Agent. If a Codex log does not name its model, ClaWus takes the name from Codex's own list of sessions. For Mistral Vibe it looks in both files that Vibe writes for a session, and counts a model's alias from Vibe's settings as the model itself. ClaWus keeps only the numbers and the names of the models, no text. If Pixel AI Orchestra is on the computer, ClaWus passes the token totals per day on to it.
+ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are, and ClaWus renews none of them. Only for Cursor can you give ClaWus a sign-in of its own. It asks Anthropic, Mistral and Cursor itself. Codex is read through its own program or from its session files, Antigravity only through its own program, `agy`. ClaWus does not contact Google itself, and OpenAI only if you connect an API key. It looks at the stored Codex login only to find the service, and at both stored logins to notice a change of account. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number. The token chart is counted from the logs on your computer and from Pixel AI Orchestra's records, if you have it, and from the databases of OpenCode and Hermes Agent. If a Codex log does not name its model, ClaWus takes the name from Codex's own list of sessions. For Mistral Vibe it looks in both files that Vibe writes for a session, and counts a model's alias from Vibe's settings as the model itself. ClaWus keeps only the numbers and the names of the models, no text. If Pixel AI Orchestra is on the computer, ClaWus passes the token totals per day on to it.
 
 An API key that you connect is encrypted for your Windows user and kept in the Windows Credential Manager of this computer, not in a file. This does not protect it from a program that runs under your own Windows user and is made to get it. It is sent only to its provider, and only to read costs, use and limits. An Admin key can do more than read, so treat it with care: create one only for ClaWus, let it expire if the provider offers that, and delete it at the provider when you no longer need it.
 
@@ -76,13 +76,13 @@ Something does not work? [Open an issue](https://github.com/hero-999-dev/ClaWus-
 |---|---|---|
 | Claude | Usage service and last successful cached observation | Five-hour and weekly windows plus the model-specific weekly window if supplied. Added credits are separate. |
 | Codex | Live answer of the installed Codex program; the latest rate-limit record in its session files is the fallback | The reported duration identifies each window. A weekly-only primary stays weekly. The credit balance is separate. |
-| Cursor | Active CLI login, or a supported legacy editor session if no CLI login exists | Grok shares this account. Monthly Auto, API and Total usage. Only Total has the included USD pool. A dash means no reading. |
+| Cursor | ClaWus's own sign-in in the browser, else an active CLI login or a supported legacy editor session | Grok shares this account. Monthly Auto, API and Total usage. Total shows the dollars included in the plan when they measure the same as its percentage; if not, they are in the note of its bar. A dash means no reading. |
 | Mistral Vibe | Read-only budget and subscription calls | Mistral 4 and GLM 5.3 through Vibe share this pool. Spend stays in the service currency. No completion is sent to measure limits. |
 | Antigravity | Local `agy usage --json`, nothing else. If it fails, the last answer stays for up to an hour. | Separate Gemini and third-party scopes, including both five-hour and weekly windows where available. |
 
 Cursor preserves renewal times down to the millisecond. The widget rejects invalid numbers that would otherwise round to zero. The exported USD amount retains fractional cents when supplied.
 
-If Cursor manages its login in the operating system, ClaWus does not unlock it. The card says **login locked by Cursor**. You can still be connected to the CLI. This state clears old billing values and shows no monthly percentage. See Cursor Usage for the account total. Set a local call limit in Pixel AI Orchestra to control work when a reading is unavailable.
+If Cursor manages its login in the operating system, ClaWus does not unlock it. The card says **Sign in required** and offers a sign-in of its own: Cursor's page opens in your browser, you confirm there, and ClaWus never sees your password. ClaWus keeps the access token encrypted for your Windows user in the Credential Manager and sends it only to Cursor. The token gives access to your Cursor account, not only to the usage. **Sign out** on the card, or in its settings, deletes it from this computer. Cursor does not document this way to sign in, so it can stop working. When the sign-in ends, the card asks again.
 
 For the billing data contract see [Mistral billing](https://docs.mistral.ai/api/endpoint/beta/billing).
 

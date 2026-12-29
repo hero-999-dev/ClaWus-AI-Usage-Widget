@@ -1,5 +1,5 @@
 ; ClaWus setup. Build:
-;   makensis /INPUTCHARSET UTF8 /DVERSION=2.19.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
+;   makensis /INPUTCHARSET UTF8 /DVERSION=2.20.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
 ; For the current user only, so no administrator rights. An update keeps settings.json.
 Unicode true
 !include MUI2.nsh
@@ -168,6 +168,14 @@ Section Uninstall
   nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API vercel"'
   Pop $0
   nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API xai"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus Cursor 0"'      ; the sign-in to Cursor
+  Pop $0
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus Cursor 1"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus Cursor 2"'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus Cursor 3"'
   Pop $0
   StrCpy $2 no
   ${If} ${FileExists} "$INSTDIR\clawus-tokens.db"

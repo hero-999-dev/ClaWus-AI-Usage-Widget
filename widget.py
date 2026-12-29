@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.19.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.20.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -43,6 +43,7 @@ except ImportError as _e:
 
 import api_usage
 import collectors
+import cursor_login
 import language
 import model_list
 import office_bridge
@@ -570,6 +571,9 @@ def _codex_credits(cr):
     return f"{bal:,.0f} left" if bal == int(bal) else f"{bal:,.2f} left"
 
 
+SIGN_IN = 'Sign in required'
+
+
 def _remote_windows(key, raw):
     """Normalize live snapshots from collectors into
     ({window: {pct|na, reset, pool}}, meta) per service."""
@@ -601,10 +605,9 @@ def _remote_windows(key, raw):
         return {}, {}
     r = raw.get(src) or {}
     if key == 'cursor' and r.get('managed_login'):
-        return {slot: {'na': True, 'period': 'month', 'label': label, 'note': note}
-                for slot, label, note in [('h5', 'Auto', 'signed in'),
-                                          ('week', 'API', 'login locked by Cursor'),
-                                          ('month', 'Total', 'see Usage in Cursor')]}, r
+        r = dict(r, signed_out=True)                     # Cursor's program is signed in, ClaWus is not
+    if key == 'cursor' and r.get('signed_out'):
+        return {w: {'na': True, 'note': SIGN_IN} for w, _ in WINDOWS}, r
     if r.get('signed_out'):
         return {w: {'na': True, 'note': 'signed out, open ' + SERVICES[key]['name']}
                 for w, _ in WINDOWS}, r
@@ -1506,6 +1509,11 @@ class App:
                           fg=C['accent'], bg=C['card'])
         credit.pack(side='right')
         self._cards[key]['credit'] = credit
+        if key == 'cursor':
+            self._cards[key]['out'] = out = tk.Button(
+                head, bd=0, padx=2, pady=0, font=(self._F,8), fg=C['muted'], bg=C['card'],
+                activebackground=C['card'], activeforeground=C['accent'], cursor='hand2', command=self._cursor_out_click)
+            self._worded(lambda: out.config(text=tr('Sign out')))
         self._cards[key]['rows'] = {}
         for w, wlabel in WINDOWS:
             wl = ROW_LABELS.get(key, {}).get(w, wlabel)
@@ -1530,6 +1538,75 @@ class App:
                             fg=C['muted'], bg=C['card'], anchor='w')
             info.pack(fill='x', padx=(56,0))
             self._cards[key]['rows'][w] = dict(slot=slot, lab=lab, bar=bar, pct=pct, info=info)
+        if key == 'cursor':
+            self._cards[key]['ask'] = self._build_sign_in(card)
+
+    def _build_sign_in(self, card):
+        """What the Cursor card shows instead of its rows while ClaWus is not signed in. Returns (frame, update)."""
+        C = self._C
+        ask = tk.Frame(card, bg=C['card'])
+        title = tk.Label(ask, font=(self._F,10,'bold'), fg=C['text'], bg=C['card'], anchor='w', justify='left')
+        title.pack(fill='x', pady=(2,0))
+        text = tk.Label(ask, font=(self._F,8), fg=C['muted'], bg=C['card'], anchor='w', justify='left')
+        text.pack(fill='x', pady=(2,6))
+        foot = tk.Frame(ask, bg=C['card'])
+        foot.pack(fill='x')
+        button = self._framed(foot, '', self._cursor_sign_in)
+        button.master.pack(side='left')
+        ask.bind('<Configure>', lambda e: [part.config(wraplength=max(1, e.width - 4)) for part in (title, text)])
+
+        def update():
+            state = cursor_login.state
+            title.config(text=tr('Waiting for your browser…' if state == 'waiting' else SIGN_IN))
+            text.config(text=tr({'waiting': 'Confirm the sign-in on Cursor’s page.',
+                                 'failed': 'Cursor did not confirm the sign-in. Try again.',
+                                 'store': 'Windows could not store or delete the sign-in.'}.get(
+                                     state, 'Cursor’s page opens in your browser. The sign-in is kept encrypted on this computer.')))
+            self._button_text(button, tr('Cancel' if state == 'waiting' else 'Sign in'))
+        self._worded(update)
+        return ask, update
+
+    def _cursor_sign_in(self):
+        if cursor_login.state == 'waiting':
+            cursor_login.cancel()
+        else:
+            cursor_login.start(self._cursor_signed)
+        self._refresh_cards()
+
+    def _cursor_signed(self):
+        """In the background: the browser is done, or it took too long."""
+        collectors.forget(['cursor'])
+        try:
+            self._root.after(0, lambda: (self._refresh_cards(), self._rescan_force()))
+        except RuntimeError:                             # the app is closing
+            pass
+
+    def _cursor_out_click(self):
+        """Sign out on the card: the first click asks, a second one within four seconds does it."""
+        out = self._cards['cursor']['out']
+        if out.cget('text') == tr('Sign out?'):
+            out.config(text=tr('Sign out'), fg=self._C['muted'])
+            self._cursor_sign_out()
+            return
+        out.config(text=tr('Sign out?'), fg=self._C['accent'])
+
+        def back():
+            try:
+                out.config(text=tr('Sign out'), fg=self._C['muted'])
+            except tk.TclError:                          # rebuilt meanwhile
+                pass
+        self._root.after(4000, back)
+
+    def _cursor_sign_out(self, dialog=None):
+        gone = cursor_login.sign_out()
+        collectors.forget(['cursor'])
+        if dialog:
+            dialog.destroy()
+        self._refresh_cards()
+        self._rescan_force()
+        if not gone:
+            from tkinter import messagebox
+            messagebox.showerror('ClaWus', tr('Windows could not store or delete the sign-in.'), parent=self._pop)
 
     def _build_api_card(self, card, name):
         """What one connected API costs; a click opens its page. Without a name: the offer to connect one."""
@@ -1719,8 +1796,9 @@ class App:
         found = collectors.installed()
         notes = {'login': 'found', 'program': 'not signed in', None: 'by hand'}
         rows = [(SERVICES[k]['name'], '' if is_own(k) else
-                 tr('needs agy' if k == 'antigravity' and found.get(k) == 'program' else notes[found.get(k)]),
-                 lambda k=k: self._add_service(k) if is_own(k) or k in found else self._open_config(k, adding=True))
+                 tr('Sign in' if k == 'cursor' and found.get(k) != 'login' else
+                    'needs agy' if k == 'antigravity' and found.get(k) == 'program' else notes[found.get(k)]),
+                 lambda k=k: self._add_service(k) if is_own(k) or k in found or k == 'cursor' else self._open_config(k, adding=True))
                 for k in sorted(self._hidden(), key=lambda k: ('login', 'program').index(found[k]) if k in found else 2)]
         rows.append(('API', tr('Connect'), self._open_api))
         for text, note, command in rows:
@@ -2059,6 +2137,12 @@ class App:
         tk.Label(page, text=hint, font=(self._F,8),
                  fg=C['muted'], bg=C['card'], wraplength=400, justify='left'
                  ).pack(anchor='w', pady=(4,6))
+
+        if key == 'cursor' and cursor_login.token():
+            line = tk.Frame(page, bg=C['card'])
+            line.pack(fill='x', pady=(0,4))
+            tk.Label(line, text=tr('Signed in for ClaWus'), font=(self._F,9), fg=C['text'], bg=C['card']).pack(side='left')
+            self._framed(line, tr('Sign out'), lambda: self._cursor_sign_out(self._cfg_dlg))
 
         windows = plan_windows(key, plan.get())
         if mode.get() == 'manual':
@@ -2880,6 +2964,23 @@ class App:
             worst = None                         # no current reading: grey, not green
             rank = {'best': 0, 'good': 1, 'avoid': 2}
             shown = self._windows(key)
+            if card.get('out'):
+                if cursor_login.signed():
+                    card['out'].pack(side='right')
+                else:
+                    card['out'].pack_forget()
+            if card.get('ask'):
+                frame, update = card['ask']
+                if cfg['mode'] == 'auto' and any(d.get('note') == SIGN_IN for d in u.values()):
+                    update()
+                    if card.get('shown') != SIGN_IN:
+                        card['shown'] = SIGN_IN
+                        for r in card['rows'].values():
+                            r['slot'].pack_forget()
+                        frame.pack(fill='both', expand=True)
+                    card['dot'].config(bg=NO_READING)
+                    continue
+                frame.pack_forget()
             if card.get('shown') != shown:
                 card['shown'] = shown
                 for r in card['rows'].values():
@@ -2918,17 +3019,23 @@ class App:
                     passed = out = None              # its speed says nothing about now
                 self._draw_bar(r['bar'], min(shown, 100), colour,
                                1 - passed if left and passed is not None else passed)
-                pool = d.get('pool')
+                pool, extra = d.get('pool'), ''
                 if d.get('money'):
                     base = office_dashboard.amount(d['money'], left)
                 elif pool and pool[0] is not None and pool[1]:
-                    base = office_dashboard.amount({'used': pool[0], 'cap': pool[1], 'currency': 'USD'}, left)
+                    included = {'used': pool[0], 'cap': pool[1], 'currency': 'USD'}
+                    same = office_dashboard.same_measure(pct, included)
+                    base = office_dashboard.amount(included, left) if same else None
+                    if not same:
+                        extra = tr('Included in the plan: {} used', office_dashboard.amount(included))
                 else:
                     base = None
                 if passed is not None:
                     soon = out and out - now_l < datetime.timedelta(hours=20)
                     r['bar'].note = pace.explain(
                         passed, pct, (fmt_clock if soon else fmt_dt_short)(out, u24) if out else '', left)
+                if extra:                            # dollars that measure something else than the bar
+                    r['bar'].note = '\n'.join(filter(None, (r['bar'].note, extra)))
                 note = language.note(d.get('note'))
                 if reset_l is None:
                     info = base or (tr('no reset entered') if cfg['mode'] == 'manual' else '—')

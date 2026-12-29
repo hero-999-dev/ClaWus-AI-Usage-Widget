@@ -10,4 +10,6 @@ import widget
 
 widget.HERE = Path(tempfile.mkdtemp(prefix='clawus-tests-'))
 collectors.__file__ = str(widget.HERE / 'collectors.py')      # _app_dir() is its folder
+collectors._cursor_own = lambda: None                         # nor the user's own sign-in to Cursor
+signed, widget.cursor_login.signed = widget.cursor_login.signed, lambda: False
 atexit.register(shutil.rmtree, widget.HERE, True)

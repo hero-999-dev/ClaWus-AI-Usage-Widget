@@ -38,6 +38,12 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('Dashboard signed out', [r['state'] for r in x['rows']])
         self.assertEqual(sum(r.get('scope') == 'Third-party' for r in x['rows']), 2)
 
+    def test_the_table_has_cursors_dollars_only_when_they_match_the_percentage(self):
+        for pct, beside in ((20.17, ''), (99.85, 'USD 19.97/20')):
+            snap = bridge.make_snapshot({'cursor_remote': {'month': {'pct': pct, 'pool': (19.97, 20.0)}}})
+            row = next(r for r in ui.summary(snap)['rows'] if r['provider'] == 'cursor')
+            self.assertEqual(row['money'], beside)
+
     def test_stale_reset_and_unreported_are_separate(self):
         snap = bridge.make_snapshot({'codex_rl': {
             'h5': {'pct': 95}, 'week': {'pct': 4, 'reset': self.now - 1},
@@ -255,6 +261,73 @@ class WidgetLayout(unittest.TestCase):
     def test_a_service_without_a_reading_is_grey_not_green(self):
         self.read({'cursor_remote': {'managed_login': True}})
         self.assertEqual(self.app._cards['cursor']['dot'].cget('bg'), widget.NO_READING)
+
+    def test_the_cursor_card_asks_for_a_sign_in_and_shows_its_rows_again(self):
+        a, login = self.app, widget.cursor_login
+        self.addCleanup(setattr, login, 'state', '')
+        self.addCleanup(widget.language.use, 'en')
+        self.read({'cursor_remote': {'signed_out': True}})
+        card = a._cards['cursor']
+        frame = card['ask'][0]
+        title, text, foot = frame.winfo_children()
+        button = foot.winfo_children()[0].winfo_children()[0]
+        rows = lambda: [bool(r['slot'].winfo_manager()) for r in card['rows'].values()]
+        self.assertTrue(frame.winfo_manager())
+        self.assertFalse(any(rows()))
+        self.assertEqual((title.cget('text'), button.cget('text')), ('Sign in required', 'Sign in'))
+        with patch.object(login, 'start', side_effect=lambda done: setattr(login, 'state', 'waiting')) as start:
+            button.invoke()
+        start.assert_called_once_with(a._cursor_signed)
+        self.assertIn('Waiting', title.cget('text'))
+        button.invoke()                                                      # now it says Cancel
+        self.assertEqual((login.state, button.cget('text')), ('', 'Sign in'))
+        login.state = 'failed'
+        a._refresh_cards()
+        self.assertIn('did not confirm', text.cget('text'))
+        login.state = ''
+        self.read({'cursor_remote': {'fetched': datetime.now(timezone.utc).replace(tzinfo=None), 'month': {'pct': 51}}})
+        self.assertFalse(frame.winfo_manager())
+        self.assertTrue(any(rows()))
+
+    def test_the_settings_sign_out_only_what_clawus_signed_in(self):
+        a, login = self.app, widget.cursor_login
+        def button():
+            a._open_config('cursor')
+            found, todo = None, [a._cfg_body]
+            while todo:
+                w = todo.pop()
+                todo += w.winfo_children()
+                if w.winfo_class() == 'Button' and w.cget('text') == 'Sign out':
+                    found = w
+            return found
+        with patch.object(login, 'token', return_value=None):
+            self.assertIsNone(button())
+            a._cfg_dlg.destroy()
+        with patch.object(login, 'token', return_value='x'), patch.object(login, 'sign_out') as out, \
+                patch.object(a, '_rescan') as scan:
+            button().invoke()
+        out.assert_called_once_with()
+        scan.assert_called_once_with(force=True)
+
+    def test_the_cursor_card_signs_out_with_a_second_click(self):
+        a, login = self.app, widget.cursor_login
+        out = a._cards['cursor']['out']
+        with patch.object(login, 'signed', return_value=False):
+            a._refresh_cards()
+        self.assertFalse(out.winfo_manager())                                # not signed in through ClaWus
+        for gone in (True, False):
+            with patch.object(login, 'signed', return_value=True), patch.object(login, 'sign_out', return_value=gone) as sign_out, \
+                    patch('tkinter.messagebox.showerror') as error, patch.object(a, '_rescan') as scan:
+                a._refresh_cards()
+                self.assertTrue(out.winfo_manager())
+                out.invoke()
+                sign_out.assert_not_called()
+                self.assertEqual(out.cget('text'), 'Sign out?')
+                out.invoke()
+            sign_out.assert_called_once_with()
+            scan.assert_called_once_with(force=True)
+            self.assertEqual(error.called, not gone)
+            self.assertEqual(out.cget('text'), 'Sign out')
 
     def test_the_token_chart(self):
         a = self.app
@@ -695,6 +768,20 @@ class WidgetLayout(unittest.TestCase):
             a._refresh_cards()
         self.assertIn('06 Jan', a._cards['cursor']['rows']['h5']['info'].cget('text'))
 
+    def test_dollars_that_measure_something_else_are_not_beside_the_percentage(self):
+        a = self.app
+        row = a._cards['cursor']['rows']['month']
+        a._remote = {'cursor': {'month': dict(pct=20, period='month', label='Total')}}
+        when = widget.lnow(a.S['tz_off']) + timedelta(days=6)
+        for pct, pool, beside in ((20.17, (19.97, 20.0), False), (99.85, (19.97, 20.0), True), (100, (25.0, 20.0), True)):
+            for show in ('used', 'left'):
+                a.S['show'] = show
+                a._usage = {'cursor': {'month': dict(pct=pct, reset_l=when, stale=False, pool=pool)}}
+                a._refresh_cards()
+                self.assertEqual('USD' in row['info'].cget('text'), beside)
+                self.assertEqual('USD 19.97/20 used' in row['bar'].note, not beside)
+        self.assertIn('·', row['info'].cget('text'))                         # the reset is still there
+
     def test_a_switched_off_service_loses_its_card_and_comes_back(self):
         a = self.app
         before = copy.deepcopy(a.S['services'])
@@ -774,7 +861,7 @@ class WidgetLayout(unittest.TestCase):
             a._add_menu(button)
             return [tuple(p.cget('text') for p in r.winfo_children()) for r in a._add_list.winfo_children()]
         name = widget.SERVICES[key]['name']
-        for found, note in (({}, 'by hand'), ({key: 'program'}, 'not signed in'), ({key: 'login'}, 'found')):
+        for found, note in (({}, 'Sign in'), ({key: 'program'}, 'Sign in'), ({key: 'login'}, 'found')):       # Cursor
             a._add_closed = 0
             with patch.object(widget.collectors, 'installed', return_value=found):
                 self.assertEqual(rows(), [(name, note), ('API', 'Connect')])
@@ -784,6 +871,12 @@ class WidgetLayout(unittest.TestCase):
             a._add_closed = 0
             self.assertEqual(rows()[0], ('Antigravity', 'needs agy'))
             a._close_add()
+        for found, note in (({}, 'by hand'), ({'codex': 'program'}, 'not signed in')):
+            with patch.object(a, '_hidden', return_value=['codex']), \
+                    patch.object(widget.collectors, 'installed', return_value=found):
+                a._add_closed = 0
+                self.assertEqual(rows()[0], (widget.SERVICES['codex']['name'], note))
+                a._close_add()
         a._add_closed = 0
         a._add_menu(button)
         a._add_menu(button)                                  # a second click closes it
@@ -985,6 +1078,10 @@ class WidgetLayout(unittest.TestCase):
             while stack:
                 w = stack.pop()
                 stack.extend(w.winfo_children())
+                if w is a._cards['cursor']['out']:                           # words without a frame, like '...'
+                    more = next(b for b in w.master.winfo_children() if b.winfo_class() == 'Button' and b.cget('text') == '...')
+                    self.assertLessEqual(w.winfo_reqheight(), more.winfo_reqheight())    # the card's head does not grow
+                    continue
                 if isinstance(w, kinds) and w.cget('text' if isinstance(w, widget.tk.Button) else 'width') not in ('...', '\ue8bb'):
                     outer = w if isinstance(w, widget.ttk.Combobox) else w.master
                     found.append((outer.winfo_reqheight(), str(w)))
