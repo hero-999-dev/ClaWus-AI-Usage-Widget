@@ -146,6 +146,8 @@ class WidgetLayout(unittest.TestCase):
         still = patch.object(widget.token_usage.Store, 'start')
         still.start()
         self.addCleanup(still.stop)
+        # API costs that a test saves are not for the next one
+        self.addCleanup((widget.HERE / 'clawus-api.json').unlink, missing_ok=True)
         self.app = a = widget.App.__new__(widget.App)
         a._root = self.root
         a.S = {**widget.DEFAULTS, 'tz_off': 1, 'services': {key: widget._default_service_cfg(key)

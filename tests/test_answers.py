@@ -452,6 +452,7 @@ class Scan(Answers):
     def test_a_collector_that_raises_is_named_in_the_log(self):
         names = ('codex_usage', 'claude_remote_usage', 'cursor_usage', 'mistral_usage', 'antigravity_usage')
         with mock.patch.multiple(collectors, **{n: mock.Mock(return_value=None) for n in names}), \
+                mock.patch.object(collectors, 'login_gap', return_value=None), \
                 mock.patch.object(collectors, 'cursor_usage', side_effect=KeyError('secret')):
             res = collectors.collect_all()
         self.assertEqual((len(set(res) - {"logins"}), res['cursor_remote']), (5, None))
