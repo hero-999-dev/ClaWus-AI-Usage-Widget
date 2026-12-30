@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.20.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.21.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -43,6 +43,7 @@ except ImportError as _e:
 
 import api_usage
 import collectors
+import cli_login
 import cursor_login
 import language
 import model_list
@@ -445,6 +446,10 @@ def load_cfg():
         s['services'][k].setdefault('manual', {})
         for w, _ in WINDOWS:
             s['services'][k]['manual'].setdefault(w, dict(pct=0, reset=''))
+    for k in collectors.FOLDERS:
+        folder = s['services'][k].get('folder')
+        s['services'][k]['folder'] = folder = folder if isinstance(folder, str) else ''
+        collectors.use_folder(k, folder)
     # Claude: the plan from Claude Code's local config (~/.claude.json).
     try:
         plan = collectors.claude_plan_info()
@@ -577,6 +582,9 @@ SIGN_IN = 'Sign in required'
 def _remote_windows(key, raw):
     """Normalize live snapshots from collectors into
     ({window: {pct|na, reset, pool}}, meta) per service."""
+    gap = (raw.get('logins') or {}).get(key)
+    if gap:
+        return {w: {'na': True, 'note': SIGN_IN} for w, _ in WINDOWS}, {'sign_in': gap}
     if key == 'claude':
         r = raw.get('claude_remote') or {}
         out = {w: r[w] for w, _ in WINDOWS if w in r}
@@ -606,11 +614,8 @@ def _remote_windows(key, raw):
     r = raw.get(src) or {}
     if key == 'cursor' and r.get('managed_login'):
         r = dict(r, signed_out=True)                     # Cursor's program is signed in, ClaWus is not
-    if key == 'cursor' and r.get('signed_out'):
-        return {w: {'na': True, 'note': SIGN_IN} for w, _ in WINDOWS}, r
     if r.get('signed_out'):
-        return {w: {'na': True, 'note': 'signed out, open ' + SERVICES[key]['name']}
-                for w, _ in WINDOWS}, r
+        return {w: {'na': True, 'note': SIGN_IN} for w, _ in WINDOWS}, r
     out = {w: r[w] for w, _ in WINDOWS if r.get(w)}
     for w in r.get('na', []):
         out[w] = {'na': True}
@@ -1538,11 +1543,11 @@ class App:
                             fg=C['muted'], bg=C['card'], anchor='w')
             info.pack(fill='x', padx=(56,0))
             self._cards[key]['rows'][w] = dict(slot=slot, lab=lab, bar=bar, pct=pct, info=info)
-        if key == 'cursor':
-            self._cards[key]['ask'] = self._build_sign_in(card)
+        if key == 'cursor' or key in cli_login.PROGRAMS:
+            self._cards[key]['ask'] = self._build_sign_in(card, key)
 
-    def _build_sign_in(self, card):
-        """What the Cursor card shows instead of its rows while ClaWus is not signed in. Returns (frame, update)."""
+    def _build_sign_in(self, card, key):
+        """What a card shows instead of its rows while nobody is signed in. Returns (frame, update)."""
         C = self._C
         ask = tk.Frame(card, bg=C['card'])
         title = tk.Label(ask, font=(self._F,10,'bold'), fg=C['text'], bg=C['card'], anchor='w', justify='left')
@@ -1551,7 +1556,7 @@ class App:
         text.pack(fill='x', pady=(2,6))
         foot = tk.Frame(ask, bg=C['card'])
         foot.pack(fill='x')
-        button = self._framed(foot, '', self._cursor_sign_in)
+        button = self._framed(foot, '', self._cursor_sign_in if key == 'cursor' else lambda: self._cli_sign_in(key))
         button.master.pack(side='left')
         ask.bind('<Configure>', lambda e: [part.config(wraplength=max(1, e.width - 4)) for part in (title, text)])
 
@@ -1563,8 +1568,42 @@ class App:
                                  'store': 'Windows could not store or delete the sign-in.'}.get(
                                      state, 'Cursor’s page opens in your browser. The sign-in is kept encrypted on this computer.')))
             self._button_text(button, tr('Cancel' if state == 'waiting' else 'Sign in'))
+
+        def update_cli():
+            name, state = cli_login.PROGRAMS[key][0], cli_login.state(key)
+            if (self._meta.get(key) or {}).get('sign_in') == 'program':
+                words = (tr('{} is not installed', name), tr('ClaWus reads the limits through it. Install it, then sign in here.'),
+                         tr('Install'))
+            elif state == 'waiting':
+                words = tr('Waiting for your browser…'), tr('Finish the sign-in in the window of {}.', name), tr('Cancel')
+            else:
+                words = (tr(SIGN_IN), tr('The sign-in was not finished. Try again.') if state else
+                         tr('{} opens in a window of its own; you sign in through your browser.', name), tr('Sign in'))
+            title.config(text=words[0])
+            text.config(text=words[1])
+            self._button_text(button, words[2])
+        if key != 'cursor':
+            update = update_cli
         self._worded(update)
         return ask, update
+
+    def _cli_sign_in(self, key):
+        """The button on the card of a service that has its own program."""
+        if (self._meta.get(key) or {}).get('sign_in') == 'program':
+            webbrowser.open(cli_login.PROGRAMS[key][2])
+        elif cli_login.state(key) == 'waiting':
+            cli_login.cancel(key)
+        else:
+            cli_login.start(key, lambda: self._cli_signed(key))
+        self._refresh_cards()
+
+    def _cli_signed(self, key):
+        """In the background: the sign-in's window has closed."""
+        collectors.forget([key])
+        try:
+            self._root.after(0, lambda: (self._refresh_cards(), self._rescan_force()))
+        except RuntimeError:                             # the app is closing
+            pass
 
     def _cursor_sign_in(self):
         if cursor_login.state == 'waiting':
@@ -1701,6 +1740,7 @@ class App:
         store = self._api()
         if self._api_drawn != store.version:
             self._refresh_apis()
+            self._alert(services=False)
         if store.busy:
             self._api_job = self._root.after(500, self._api_follow)
 
@@ -1794,7 +1834,7 @@ class App:
         win.overrideredirect(True)
         win.attributes('-topmost', True)
         found = collectors.installed()
-        notes = {'login': 'found', 'program': 'not signed in', None: 'by hand'}
+        notes = {'login': 'found', 'program': 'Sign in', None: 'by hand'}
         rows = [(SERVICES[k]['name'], '' if is_own(k) else
                  tr('Sign in' if k == 'cursor' and found.get(k) != 'login' else
                     'needs agy' if k == 'antigravity' and found.get(k) == 'program' else notes[found.get(k)]),
@@ -2138,6 +2178,25 @@ class App:
                  fg=C['muted'], bg=C['card'], wraplength=400, justify='left'
                  ).pack(anchor='w', pady=(4,6))
 
+        if key in collectors.FOLDERS and mode.get() == 'auto':
+            folder = cfg.get('folder') or ''
+            line = tk.Frame(page, bg=C['card'])
+            line.pack(fill='x', pady=(0,2))
+            tk.Label(line, text=tr('Sign-in folder'), font=(self._F,9), fg=C['text'], bg=C['card']).pack(side='left')
+            self._framed(line, tr('Choose…'), lambda: self._choose_folder(key))
+            if folder:
+                self._framed(line, tr('Usual folder'), lambda: self._set_folder(key, '')).master.pack_configure(padx=(0,6))
+            shown = folder or str(collectors.login_folder(key)) if folder == self.S['services'].get(key, {}).get('folder', '') \
+                else folder or tr('Usual folder')
+            tk.Label(page, text=shown, font=(self._F,8), fg=C['muted'], bg=C['card'], wraplength=400,
+                     justify='left').pack(anchor='w')
+            if folder:
+                found = collectors.has_login(key, folder)
+                tk.Label(page, text=tr('There is a sign-in in this folder.' if found else
+                                       'No sign-in in this folder yet. After saving, sign in on the card.'),
+                         font=(self._F,8), fg=C['text' if found else 'accent'], bg=C['card'], wraplength=400,
+                         justify='left').pack(anchor='w', pady=(0,4))
+
         if key == 'cursor' and cursor_login.token():
             line = tk.Frame(page, bg=C['card'])
             line.pack(fill='x', pady=(0,4))
@@ -2180,6 +2239,17 @@ class App:
             widget.destroy()
         page.pack(fill='both')
 
+    def _choose_folder(self, key):
+        from tkinter import filedialog
+        folder = filedialog.askdirectory(parent=self._cfg_dlg, mustexist=True, title=tr('Sign-in folder'),
+                                         initialdir=self._cfg_drafts[key].get('folder') or str(collectors.login_folder(key)))
+        if folder and self._cfg_dlg.winfo_exists():
+            self._set_folder(key, collectors.picked_folder(key, folder))
+
+    def _set_folder(self, key, folder):
+        self._cfg_drafts[key]['folder'] = folder         # used after Save
+        self._change_mode()
+
     def _save_config(self):
         from tkinter import messagebox
         key = self._cfg_svc.get()
@@ -2194,6 +2264,9 @@ class App:
                                        parent=self._cfg_dlg)
                 return
         cfg.update(enabled=bool(v['en'].get()), mode=v['mode'].get(), plan=v['plan'].get())
+        moved = key in collectors.FOLDERS and cfg.get('folder', '') != self._cfg_drafts[key].get('folder', '')
+        if moved:
+            cfg['folder'] = self._cfg_drafts[key]['folder']
         try:
             if 'manual' in v:
                 at = time.time()
@@ -2214,6 +2287,14 @@ class App:
             return
         if new:
             SERVICES[key] = dict(OWN, name=cfg['name'])
+        if moved:
+            cli_login.cancel(key)                        # a sign-in still open belongs to the folder before
+            collectors.use_folder(key, cfg['folder'])
+            collectors.forget_account(key)
+            getattr(self, '_remote', {}).pop(key, None)
+            if key == 'claude':
+                cfg['plan'] = collectors.claude_plan_info()
+                save_cfg(self.S)
         self._scan_generation += 1
         self._cfg_dlg.destroy()
         # Clear old measurements on a source switch. Do not retain disabled readings.
@@ -2760,14 +2841,51 @@ class App:
             yield (_limit_id(item), tr(item['label']), compute_service(
                 key, self.S, unow(), lnow(self.S['tz_off']), {period: item})[period])
 
-    def _alert(self):
+    def _api_news(self, told, quiet, left):
+        """The messages of the connected APIs: a budget or limit that fills up, a balance that gets low.
+        `told` is kept per limit and per floor, so that another one starts afresh."""
+        import api_chart                                 # it draws with this module
+        lines, store = [], self._api()
+        for name, (title, *_) in api_usage.PROVIDERS.items():
+            row, slot = store.data.get(name), 'api:' + name
+            if not row or self.S['use'] == 'plans':
+                told.pop(slot, None)
+                continue
+            now, currency = api_usage.month(row), row.get('currency') or 'USD'
+            old, mine = told.get(slot) or {}, {}
+            pct, low = api_usage.used(row), api_usage.low(row)
+            if pct is not None:
+                at = f"used {now['limit']}"
+                level, news = pace.alert(old.get(at), pct, self.S['levels'])
+                news = news if news != 'renewed' else None       # a new month is no news
+                mine[at] = old[at] if quiet and news else level
+                if news and not quiet:
+                    line = tr('{}% left', round(max(0, 100 - pct))) if left else tr('{}% used', round(pct))
+                    if now['limit']:
+                        line += f" ({api_chart.money(now['used'], currency)} / {api_chart.money(now['limit'], currency)})"
+                    lines.append(f'{title} API: {line}')
+            if low is not None:
+                at = f'low {api_usage.floor(row)}'
+                news = low and old.get(at) is False
+                mine[at] = False if quiet and news else low
+                if news and not quiet:
+                    held = ' + '.join(api_chart.money(*part) for part in ((row['balance'], currency), *row.get('others', ())))
+                    lines.append(f"{title} API: {tr('low balance, {}', held)}")
+            if mine:
+                told[slot] = mine
+            else:
+                told.pop(slot, None)
+        return lines
+
+    def _alert(self, services=True):
         """Say once when a limit gets close, and when it is available again. In the quiet hours a warning
-        waits: the first reading after them gives it, if the limit is still that full."""
+        waits: the first reading after them gives it, if the limit is still that full.
+        services: False when only the APIs have a new reading."""
         told = self.S.setdefault('told', {})
         before, lines, left = copy.deepcopy(told), [], self.S.get('show') == 'left'
         now_l = lnow(self.S['tz_off'])
         quiet = self.S.get('alerts', True) and self._is_quiet()
-        for key, cfg in self.S['services'].items():
+        for key, cfg in self.S['services'].items() if services else ():
             if not cfg.get('enabled', True) or cfg['mode'] != 'auto':
                 told.pop(key, None)              # a later reading starts afresh
                 continue
@@ -2790,6 +2908,7 @@ class App:
                     if d.get('reset_l'):
                         line += ', ' + tr('resets in {}', fmt_countdown(d['reset_l'] - now_l))
                 lines.append(line)
+        lines += self._api_news(told, quiet, left)
         if told != before:
             save_cfg(self.S)
         if lines and self.S.get('alerts', True):

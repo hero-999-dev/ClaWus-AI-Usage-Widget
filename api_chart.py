@@ -68,9 +68,7 @@ def brief(row, left=False):
     now, currency = api_usage.month(row), row.get('currency') or 'USD'
     held = row.get('balance')
     held = None if held is None else ' + '.join(money(*part) for part in ((held, currency), *row.get('others', ())))
-    used = now['used'] / now['limit'] * 100 if now['limit'] else row.get('percent')
-    if used is not None:
-        used = max(0, used)
+    used = api_usage.used(row)
     said, today = [], ''
     if now['cost'] is not None:
         what, total = tr('This month'), money(now['cost'], currency)
@@ -174,8 +172,19 @@ class Page:
         # from the bottom up, so that a low window takes from the chart
         foot = tk.Frame(self.report, bg=C['card'])
         foot.pack(side='bottom', fill='x', pady=(4, 0))
+        self.end = button(foot, tr('Delete key'), self._delete, 'right', 0)
+        self.end.master.pack(anchor='s')
+        # only for a provider that tells its balance; beside a budget it takes its height from the chart
+        warn = self.warn = tk.Frame(foot, bg=C['card'])
+        self.warned = label(warn, tr('Low balance warning ({}, 0 = off)', '$'), 'muted')
+        self.warned.pack(side='left', padx=(0, 6))
+        self.floor = tk.StringVar(page)
+        self.least = owner._entry(warn, self.floor, same)
+        self.least.master.pack(side='left', padx=(0, 8))
+        self.least.bind('<Return>', self._save_floor)
+        button(warn, tr('Save'), self._save_floor, 'left', 0)
         plan = self.plan = tk.Frame(foot, bg=C['card'])
-        plan.pack(side='left')
+        plan.pack(anchor='w')
         self.planned = label(plan, tr('Monthly budget ({})', '$'), 'muted')
         self.planned.pack(side='left', padx=(0, 6))
         self.budget = tk.StringVar(page)
@@ -183,7 +192,6 @@ class Page:
         self.money.master.pack(side='left', padx=(0, 8))
         self.money.bind('<Return>', self._save)
         button(plan, tr('Save'), self._save, 'left', 0)
-        self.end = button(foot, tr('Delete key'), self._delete, 'right', 0)
         self._sure = None                                # the job that takes the question back
         self.until = label(self.report, color='muted')
         self.until.pack(side='bottom', fill='x', pady=(2, 0))
@@ -237,6 +245,7 @@ class Page:
         self._day = None
         budget = self.store.data.get(name, {}).get('budget')
         self.budget.set('' if budget is None else f'{budget:.2f}'.removesuffix('.00'))
+        self._show_floor()
         self._fill()
 
     def _connect(self, *_):
@@ -281,6 +290,23 @@ class Page:
         self.frame.focus_set()
         self._fill()
 
+    def _show_floor(self):
+        self.floor.set(f'{api_usage.floor(self.store.data.get(self.provider.get(), {})):.2f}'.removesuffix('.00'))
+
+    def _save_floor(self, *_):
+        text = self.floor.get()
+        try:
+            least = amount(text)
+        except ValueError:
+            self.state.config(text=tr('Enter the amount as a number, such as 5 or 12.50.'))
+            return
+        if least is None and text.strip():
+            least = 0.0                                  # off; an empty box goes back to the usual one
+        self.store.budget(self.provider.get(), least, 'floor')
+        self._show_floor()
+        self.frame.focus_set()
+        self._fill()
+
     # ── what is shown ──────────────────────────────────────────────────────
     def _fill(self):
         self._seen = self._state()
@@ -319,10 +345,13 @@ class Page:
             self._used = row['percent'] / 100
         if row.get('balance') is not None:
             said.append(tr('Balance: {}', ' + '.join(money(*part) for part in ((row['balance'], currency), *row.get('others', ())))))
-        if now['cost'] is None:                          # nothing a budget could be compared with
-            self.plan.pack_forget()
-        else:
-            self.plan.pack(side='left')
+        self.plan.pack_forget()
+        self.warn.pack_forget()
+        if row.get('balance') is not None:
+            self.warn.pack(anchor='w')
+            self.warned.config(text=tr('Low balance warning ({}, 0 = off)', SIGNS.get(currency, currency)))
+        if now['cost'] is not None:                      # otherwise nothing a budget could be compared with
+            self.plan.pack(anchor='w', pady=(self.owner._px(6) if self.warn.winfo_manager() else 0, 0))
             self.planned.config(text=tr('Monthly budget ({})', SIGNS.get(currency, currency)))
         self.limit.config(text=' · '.join(said) or ('' if now['cost'] is None else
                                                     tr('No limit known. Enter a monthly budget to see how much of it is used.')))

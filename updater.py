@@ -142,4 +142,4 @@ def download(info):
 def start(setup):
     """Run the Setup unattended: it closes ClaWus, replaces it in place and starts it again."""
     subprocess.Popen([str(setup), '/S', '/RESTART'], cwd=str(Path(setup).parent), close_fds=True,
-                     env={**os.environ, 'PYINSTALLER_RESET_ENVIRONMENT': '1'})
+                     env={**collectors.own_environment(), 'PYINSTALLER_RESET_ENVIRONMENT': '1'})

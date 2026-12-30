@@ -118,6 +118,39 @@ class AlertTests(_Layout):
             self._read(97)
         self.assertEqual(said, ['Claude 5h: 81% used, resets in 2h 0m', 'Claude 5h: available again, 2% used'])
 
+    def test_messages_of_apis(self):
+        a, said, quiet = self.app, [], False
+        a._notify, a._is_quiet = said.append, lambda: quiet
+        a.S.update(told={}, use='both')
+        month = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m')
+        row = {'days': {}, 'daily': False, 'month': [month, 10.0], 'budget': 50, 'balance': 9.0, 'at': time.time()}
+        data = a._api().data
+        data['openrouter'] = row
+
+        def read(**more):
+            row.update(more)
+            a._alert(services=False)
+            return [said.pop() for _ in range(len(said))]
+        with patch.object(widget, 'save_cfg'):
+            self.assertEqual(read(), [])
+            self.assertEqual(read(month=[month, 40.5]), ['OpenRouter API: 81% used ($40.50 / $50.00)'])
+            self.assertEqual(read(month=[month, 41]), [])
+            self.assertEqual(read(budget=45), [])                # another budget starts afresh
+            self.assertEqual(read(balance=4.2), ['OpenRouter API: low balance, $4.20'])
+            self.assertEqual(read(balance=4), [])
+            self.assertEqual(read(balance=20, month=[month, 0]), [])
+            quiet = True
+            self.assertEqual(read(balance=3, month=[month, 44]), [])
+            quiet = False
+            self.assertEqual(read(), ['OpenRouter API: 98% used ($44.00 / $45.00)\nOpenRouter API: low balance, $3.00'])
+            self.assertEqual(read(balance=20), [])
+            self.assertEqual(read(balance=1, others=[[30, 'CNY']]), [])      # enough in the other currency
+            self.assertEqual(read(floor=0, balance=0, others=[]), [])
+            a.S['use'] = 'plans'
+            self.assertEqual(read(), [])
+            self.assertNotIn('api:openrouter', a.S['told'])
+        data.clear()
+
     def test_a_warning_waits_for_the_end_of_the_quiet_hours(self):
         a, said, quiet = self.app, [], True
         a.S['services']['cursor']['enabled'] = False

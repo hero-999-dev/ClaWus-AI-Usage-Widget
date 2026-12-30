@@ -24,6 +24,7 @@ from token_usage import _count, _model
 EVERY = 3600                # seconds between two readings of a provider
 AGAIN = 300                 # and the least between two the user asks for
 KEEP_DAYS = 400
+FLOOR = 5.0                 # a balance below this gives a message, in the provider's currency
 PAGES = 20                  # of one answer; more than this is not a report but a loop
 RING = 'ClaWus API '        # before the provider's name: what the key is called in the Credential Manager
 
@@ -359,8 +360,8 @@ class Store:
                 return
             old = {} if key else self.data.get(name, {})             # another key may be another organization
             first = (date.today() - timedelta(days=KEEP_DAYS)).isoformat()
-            budget = self.data.get(name, {}).get('budget')
-            self.data[name] = {**found, 'at': time.time(), 'budget': budget,
+            own = {k: self.data.get(name, {}).get(k) for k in ('budget', 'floor')}
+            self.data[name] = {**found, 'at': time.time(), **own,
                                'days': {k: v for k, v in {**old.get('days', {}), **found['days']}.items() if k >= first}}
             self._save()
             del self.busy[name]
@@ -399,10 +400,30 @@ class Store:
             self._save()
             return True
 
-    def budget(self, name, amount):
+    def budget(self, name, amount, what='budget'):
+        """Keep what the user entered: the 'budget', or the 'floor' under which the balance is low."""
         with self._lock:
-            self.data[name]['budget'] = amount
+            self.data[name][what] = amount
             self._save()
+
+
+def floor(row):
+    """The balance under which the user is warned; 0 is never."""
+    return FLOOR if row.get('floor') is None else row['floor']
+
+
+def low(row):
+    """Whether the balance is under the floor, in every currency there is. None without a balance or a floor."""
+    if row.get('balance') is None or not floor(row):
+        return None
+    return all(held < floor(row) for held in (row['balance'], *(part[0] for part in row.get('others', ()))))
+
+
+def used(row, today=None):
+    """How much of the budget or the limit is used, in percent. None when there is none."""
+    now = month(row, today)
+    part = now['used'] / now['limit'] * 100 if now['limit'] else row.get('percent')
+    return None if part is None else max(0, part)
 
 
 def month(row, today=None):

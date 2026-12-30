@@ -1,5 +1,4 @@
 """Token counts, their chart and the model lists, with made-up logs in temporary folders."""
-import gc
 import itertools
 import json
 import os
@@ -429,11 +428,11 @@ class Counts(Home):
     def test_no_count_when_clawus_has_ended_already(self):
         gone = subprocess.Popen([sys.executable, '-c', ''])
         gone.wait()
-        pid = gone.pid
-        del gone                                             # its handle keeps the process known to Windows
-        gc.collect()
-        with patch.object(token_usage, 'Counter') as counter, patch.object(collectors, '_dbg') as logged:
-            self.assertEqual(token_usage.work(self.store.path, pid), 1)
+        with patch.object(token_usage, 'Counter') as counter, patch.object(collectors, '_dbg') as logged, \
+                patch.object(os, '_exit') as end:            # it would end the tests too
+            for pid in (gone.pid, 0x7FFFFFFC):               # still known to Windows by our handle; not known
+                self.assertEqual(token_usage.work(self.store.path, pid), 1)
+        end.assert_not_called()
         counter.assert_not_called()
         logged.assert_not_called()
 

@@ -214,13 +214,13 @@ class Kept(Asked):
         old = (date.today() - timedelta(days=60)).isoformat()
         gone = (date.today() - timedelta(days=500)).isoformat()
         day = {'cost': 1, 'tokens': [0, 0, 0], 'models': {}}
-        self.store.data = {'openrouter': {'days': {old: day, gone: day}, 'at': 0, 'budget': 9}}
+        self.store.data = {'openrouter': {'days': {old: day, gone: day}, 'at': 0, 'budget': 9, 'floor': 0.0}}
         self.store.refresh()
         self.wait()
         row = self.store.data['openrouter']
         self.assertIn(old, row['days'])
         self.assertNotIn(gone, row['days'])
-        self.assertEqual(row['budget'], 9)
+        self.assertEqual((row['budget'], row['floor']), (9, 0))
         asked = len(self.urls)
         self.store.refresh()                             # not twice in an hour
         self.assertEqual(len(self.urls), asked)

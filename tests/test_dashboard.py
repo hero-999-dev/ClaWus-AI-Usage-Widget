@@ -289,6 +289,79 @@ class WidgetLayout(unittest.TestCase):
         self.assertFalse(frame.winfo_manager())
         self.assertTrue(any(rows()))
 
+    def test_every_other_card_asks_for_its_own_program(self):
+        a, login = self.app, widget.cli_login
+        self.addCleanup(a._meta.clear)
+        for key, (name, _command, page) in login.PROGRAMS.items():
+            frame = a._cards[key]['ask'][0]
+            title, text, foot = frame.winfo_children()
+            button = foot.winfo_children()[0].winfo_children()[0]
+            self.read({'logins': {key: 'program'}, widget.collectors._LIVE[key]: None})
+            self.assertTrue(frame.winfo_manager())
+            self.assertEqual((title.cget('text'), button.cget('text')), (name + ' is not installed', 'Install'))
+            with patch.object(widget.webbrowser, 'open') as opened:
+                button.invoke()
+            opened.assert_called_once_with(page)
+            self.read({'logins': {key: 'login'}, widget.collectors._LIVE[key]: None})
+            self.assertEqual((title.cget('text'), button.cget('text')), ('Sign in required', 'Sign in'))
+            with patch.object(login, 'start') as start, patch.object(login, 'state', return_value='waiting'):
+                a._refresh_cards()
+                self.assertEqual(button.cget('text'), 'Cancel')
+                with patch.object(login, 'cancel') as cancel:
+                    button.invoke()
+                cancel.assert_called_once_with(key)
+                start.assert_not_called()
+            with patch.object(login, 'start') as start:
+                button.invoke()
+            self.assertEqual(start.call_args[0][0], key)
+            with patch.object(login, 'state', return_value='failed'):
+                a._refresh_cards()
+                self.assertIn('not finished', text.cget('text'))
+            a._refresh_cards()
+
+    def test_the_sign_in_folder_is_chosen_in_the_settings(self):
+        a, c = self.app, widget.collectors
+        self.addCleanup(c.use_folder, 'codex', '')
+        self.addCleanup(a.S['services']['codex'].pop, 'folder', None)
+        above = Path(tempfile.mkdtemp(dir=widget.HERE))
+        folder = above / '.codex'
+        folder.mkdir()
+        (folder / 'auth.json').write_text('{}')
+        def parts():
+            todo, out = [a._cfg_body], {}
+            while todo:
+                w = todo.pop()
+                todo += w.winfo_children()
+                if w.winfo_class() in ('Button', 'Label'):
+                    out[w.cget('text')] = w
+            return out
+        a._open_config('mistral')
+        self.assertNotIn('Sign-in folder', parts())
+        a._cfg_dlg.destroy()
+        a._open_config('codex')
+        self.assertNotIn('Usual folder', parts())
+        with patch('tkinter.filedialog.askdirectory', return_value=''):         # cancelled
+            parts()['Choose…'].invoke()
+        self.assertNotIn('Usual folder', parts())
+        with patch('tkinter.filedialog.askdirectory', return_value=str(above)):
+            parts()['Choose…'].invoke()
+        self.assertIn(str(folder), parts())
+        self.assertIn('There is a sign-in in this folder.', parts())
+        self.assertNotIn('CODEX_HOME', os.environ)                              # not before Save
+        with patch.object(widget, 'save_cfg', return_value=True), patch.object(a, '_rescan') as scan, \
+                patch.object(c, 'forget_account') as forget:
+            a._save_config()
+        scan.assert_called_once_with(force=True)
+        forget.assert_called_once_with('codex')
+        self.assertEqual((os.environ['CODEX_HOME'], a.S['services']['codex']['folder']), (str(folder), str(folder)))
+        self.assertNotIn('CODEX_HOME', c.own_environment())
+        a._open_config('codex')
+        parts()['Usual folder'].invoke()
+        with patch.object(widget, 'save_cfg', return_value=True), patch.object(a, '_rescan'):
+            a._save_config()
+        self.assertNotIn('CODEX_HOME', os.environ)
+        self.assertEqual(a.S['services']['codex']['folder'], '')
+
     def test_the_settings_sign_out_only_what_clawus_signed_in(self):
         a, login = self.app, widget.cursor_login
         def button():
@@ -871,7 +944,7 @@ class WidgetLayout(unittest.TestCase):
             a._add_closed = 0
             self.assertEqual(rows()[0], ('Antigravity', 'needs agy'))
             a._close_add()
-        for found, note in (({}, 'by hand'), ({'codex': 'program'}, 'not signed in')):
+        for found, note in (({}, 'by hand'), ({'codex': 'program'}, 'Sign in')):
             with patch.object(a, '_hidden', return_value=['codex']), \
                     patch.object(widget.collectors, 'installed', return_value=found):
                 a._add_closed = 0
@@ -959,7 +1032,13 @@ class WidgetLayout(unittest.TestCase):
             self.assertEqual(card['pct'].cget('text'), '25%')
             self.assertTrue(a._api_cards['deepseek']['total'].bind('<ButtonRelease-1>'))
             a._open_api('deepseek')
-            self.assertEqual(a._tokens.api.provider.get(), 'deepseek')
+            page = a._tokens.api
+            self.assertEqual(page.provider.get(), 'deepseek')
+            self.assertEqual((page.warn.winfo_manager(), page.plan.winfo_manager(), page.floor.get()), ('pack', '', '5'))
+            for typed, kept, shown in (('x', None, 'x'), ('0', 0, '0'), ('12,5', 12.5, '12.50'), ('', None, '5')):
+                page.floor.set(typed)
+                page._save_floor()
+                self.assertEqual((a._api().data['deepseek'].get('floor'), page.floor.get()), (kept, shown))
             a._api().data.pop('claude')
             a._close_tokens()
             self.assertEqual(set(a._api_cards), {'deepseek'})

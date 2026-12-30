@@ -454,7 +454,7 @@ class Scan(Answers):
         with mock.patch.multiple(collectors, **{n: mock.Mock(return_value=None) for n in names}), \
                 mock.patch.object(collectors, 'cursor_usage', side_effect=KeyError('secret')):
             res = collectors.collect_all()
-        self.assertEqual((len(res), res['cursor_remote']), (5, None))
+        self.assertEqual((len(set(res) - {"logins"}), res['cursor_remote']), (5, None))
         self.assertEqual(self.logged(), ['cursor_remote failed: KeyError'])
 
 

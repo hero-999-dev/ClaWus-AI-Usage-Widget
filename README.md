@@ -1,4 +1,4 @@
-# ClaWus 2.20.0
+# ClaWus 2.21.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Mistral and Antigravity in one small window, and what your own API costs if you connect a key.
 
@@ -30,7 +30,11 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 
 **Cursor:** newer versions of Cursor lock their own sign-in. The card then says **Sign in required**: click **Sign in**, confirm on Cursor’s page in your browser, and ClaWus reads the monthly usage. You can also enter the numbers by hand.
 
-**Antigravity:** ClaWus reads its limits only through Antigravity's own command-line program, `agy`. Without it the card says **needs agy**, and you can enter the numbers by hand.
+**Claude, Codex, Mistral and Antigravity:** when nobody is signed in, the card says **Sign in required**. **Sign in** opens the service's own program, which signs you in through your browser. If the program is missing, **Install** opens its page.
+
+**Claude or Codex in another folder:** click **...** on the card, then **Choose…** beside **Sign-in folder**. Limits and tokens are then read from that folder. Tokens already counted stay.
+
+**Antigravity:** ClaWus reads its limits only through Antigravity's own command-line program, `agy`. Without it the card says **agy is not installed**, and you can enter the numbers by hand.
 
 ## Install
 
@@ -46,7 +50,7 @@ A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settin
 - **Colours:** a bar turns yellow at 70% and red at 90%.
 - **White line:** it shows how much of the time has passed. If the bar is past the line, you are using the limit faster than the time passes. Rest the mouse on a bar to read this in words.
 - **Icon colour:** the tray icon flows from green over yellow (70%) to red (90%) as a limit fills up. It follows the fullest limit of all services. To follow one service, right-click the icon, open **Icon colour follows** and choose it. Grey means there is no current reading.
-- **Messages:** right-click the tray icon. Under **Warn at** tick the percentages that give a message, from 50% to 95%. Under **Quiet hours** choose from when until when ClaWus stays silent. If a limit passes a level in that time, the message comes afterwards, as long as the limit is still that full. A message that a limit is available again is not sent later.
+- **Messages:** right-click the tray icon. Under **Warn at** tick the percentages that give a message, from 50% to 95%. Under **Quiet hours** choose from when until when ClaWus stays silent. If a limit passes a level in that time, the message comes afterwards, as long as the limit is still that full. A message that a limit is available again is not sent later. Connected APIs give messages too: when your monthly budget or the provider's limit passes one of these levels, and when the balance falls below 5, in the provider's currency. Change that amount on the page of the API; 0 turns it off.
 - **Used or Left:** the switch at the bottom changes between the used and the remaining percentage.
 - **Token usage:** click **Token usage** to see a chart in the place of the limits, and **Limits** to go back. Choose today, the last 7, 10, 15, 30, 60 or 90 days, or all time. Today is shown hour by hour, over 24 hours; a Mistral Vibe session counts in the hour it began. All time goes back as far as the logs on your computer; when it is long, a bar stands for a week. Each service has its company's colour. Point at a day to read its numbers, and click it to see its hours; a click on a week shows its days. **Back** or Esc goes one step back. Choose one service to see which models used how much. **Unknown model** means that nothing on your computer names the model; older Mistral Vibe sessions do not. The first count can take a few minutes if you have many logs. Cursor and Antigravity keep no counts on your computer. If you use them through Pixel AI Orchestra, the chart shows that use; what you do in their own apps is missing. Orchestra's calls to Claude and Codex are counted too.
 - **API costs:** in **Token usage** click **API**, choose the provider and paste a key. You see the dollars of this month and today, the last 31 days, the models, and how much of your limit or balance is used where the provider tells it. You can also enter a monthly budget. Claude and OpenAI show costs only to an **Admin key** of an organization, or for Claude Enterprise to a key with `read:analytics`; an individual Claude Console account has to set up an organization first. Any OpenRouter key shows its own spending, and a management key every day and model. The costs are asked for once an hour, also while the window is closed. Claude's numbers come up to 24 hours late. Each connected provider also has a card beside your subscriptions, such as **Claude API**, with the costs of this month or the balance, and a bar if there is a limit or a budget; click the card to open its page. These costs are not added to the counted tokens, because the same use can be in both. **Delete key**, clicked twice, deletes the key and the numbers from this computer; a tick in the list marks the connected providers.

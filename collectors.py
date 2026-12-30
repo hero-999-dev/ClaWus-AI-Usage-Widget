@@ -5,6 +5,7 @@ Asks each service for the limits of the signed-in account; Codex and Antigravity
 programs, and the rate limits that Codex writes into its session files are its fallback. Nothing is estimated from conversations. All timestamps are naive UTC datetimes.
 """
 
+import hashlib
 import json
 import office_bridge
 from cursor_plan import parse_cursor_plan
@@ -35,7 +36,7 @@ def drop_snapshot():
         pass
 
 
-VERSION = '2.20.0'
+VERSION = '2.21.0'
 
 
 LOG_MAX = 256 * 1024                # bytes
@@ -120,11 +121,63 @@ def _response(req, timeout=15):
 HOME = Path.home()
 CLAUDE_JSON = HOME / '.claude.json'
 
+# Claude Code and Codex keep everything in one folder, and each has a variable that moves it: (variable, usual folder,
+# file with the sign-in). A folder chosen in ClaWus is set as that variable for ClaWus itself, so its readers, the token
+# counter and the programs it starts all follow. Nothing changes outside ClaWus.
+FOLDERS = {'claude': ('CLAUDE_CONFIG_DIR', '.claude', '.credentials.json'), 'codex': ('CODEX_HOME', '.codex', 'auth.json')}
+_chosen = {}                 # service -> (the folder chosen here, what the variable was before)
+
+
+def login_folder(name):
+    variable, usual, _file = FOLDERS[name]
+    return Path(os.environ.get(variable) or HOME / usual)
+
+
+def use_folder(name, folder):
+    """Read this service from `folder`; '' goes back to the usual one. True when that changed something."""
+    variable = FOLDERS[name][0]
+    now, before = _chosen.get(name) or ('', os.environ.get(variable))
+    if folder == now:
+        return False
+    if folder:
+        _chosen[name] = folder, before
+        os.environ[variable] = folder
+    else:
+        del _chosen[name]
+        os.environ.pop(variable, None)
+        if before is not None:
+            os.environ[variable] = before
+    return True
+
+
+def own_environment():
+    """The environment without the folders chosen here, for a ClaWus that starts afresh."""
+    env = dict(os.environ)
+    for name, (_folder, before) in _chosen.items():
+        env.pop(FOLDERS[name][0], None)
+        if before is not None:
+            env[FOLDERS[name][0]] = before
+    return env
+
+
+def has_login(name, folder):
+    try:
+        return (Path(folder) / FOLDERS[name][2]).is_file()
+    except OSError:
+        return False
+
+
+def picked_folder(name, folder):
+    """The folder meant by a choice: the user's folder above it, `C:\\Users\\x` for `C:\\Users\\x\\.claude`, counts too."""
+    inside = Path(folder) / FOLDERS[name][1]
+    return str(inside if has_login(name, inside) and not has_login(name, folder) else Path(folder))
+
 def claude_plan_info():
     """The plan's name from Claude Code's local config, ~/.claude.json."""
     plan = 'Pro'
     try:
-        d = json.loads(CLAUDE_JSON.read_text(encoding='utf-8'))
+        moved = os.environ.get('CLAUDE_CONFIG_DIR')
+        d = json.loads((Path(moved) / '.claude.json' if moved else CLAUDE_JSON).read_text(encoding='utf-8'))
         oa = d.get('oauthAccount') or {}
         tier = oa.get('organizationRateLimitTier') or 'default_claude_ai'
         if 'max_20x' in tier:
@@ -341,6 +394,24 @@ def _claude_held(cache):
                            for s in scoped if s['scope'] not in name]
 
 
+def _mark(token):
+    """Tells one token from another without keeping it."""
+    return hashlib.sha256(token.encode()).digest()
+
+
+def _claude_ended(login):
+    """True when Anthropic refused the stored token and Claude Code cannot renew it by itself. A token that only
+    ran out is no reason: Claude Code renews it the next time it is used. One that should still be valid counts
+    from its second refusal, ten minutes after the first."""
+    mark, times = _remote_cache.get('refused') or (None, 0)
+    if mark != _mark(login['accessToken']):
+        return False
+    now, renew_until = time.time() * 1000, login.get('refreshTokenExpiresAt')
+    if not login.get('refreshToken') or renew_until and renew_until <= now:
+        return True
+    return times > 1 and (login.get('expiresAt') or 0) > now
+
+
 def claude_remote_usage(max_age=120):
     """Fetch live plan usage from Anthropic's OAuth usage endpoint.
 
@@ -372,7 +443,7 @@ def claude_remote_usage(max_age=120):
     if now < _remote_cache['retry']:          # backing off after a failure or an unknown answer
         return _last(_remote_cache, now, None)
     try:
-        creds = json.loads((HOME / '.claude' / '.credentials.json')
+        creds = json.loads((login_folder('claude') / '.credentials.json')
                            .read_text(encoding='utf-8'))
         tok = (creds.get('claudeAiOauth') or {}).get('accessToken')
     except FileNotFoundError:
@@ -394,6 +465,9 @@ def claude_remote_usage(max_age=120):
         # 401/429: asking again every minute only extends the block
         code = getattr(exc, 'code', None)
         _remote_cache['retry'] = now + (600 if code in (401, 429) else 120)
+        if code == 401:
+            mark, (last, times) = _mark(tok), _remote_cache.get('refused') or (None, 0)
+            _remote_cache['refused'] = mark, times + 1 if mark == last else 1
         # keep showing the last good snapshot: its reset times stay right,
         # and the widget rolls a window forward once its reset has passed
         return _last(_remote_cache, now, None)
@@ -432,7 +506,7 @@ def claude_remote_usage(max_age=120):
         _remote_cache.update(why=None, retry=0.0 if out else now + 120)
     if not known:
         return _last(_remote_cache, now, None)
-    _remote_cache.update(at=now, ok=now, data=out)
+    _remote_cache.update(at=now, ok=now, data=out, refused=None)
     try:
         _snapshot_path().write_text(json.dumps({'at': now, 'data': out}), encoding='utf-8')
     except Exception:
@@ -1097,7 +1171,7 @@ def login_state():
     import hashlib
 
     def claude():
-        d = json.loads((HOME / '.claude' / '.credentials.json').read_text(encoding='utf-8'))
+        d = json.loads((login_folder('claude') / '.credentials.json').read_text(encoding='utf-8'))
         return (d.get('claudeAiOauth') or {}).get('accessToken')
 
     def codex():             # the account: its tokens change by themselves
@@ -1137,28 +1211,95 @@ def login_state():
     return out
 
 
+_COMMANDS = {'claude': 'claude', 'codex': 'codex', 'cursor': 'cursor-agent', 'mistral': 'vibe'}
+
+
+def program(name):
+    """The full path of a service's command-line program, or None. Absolute folders only, never a project folder."""
+    if name == 'antigravity':
+        return _agy_binary()
+    found = _codex_binary() if name == 'codex' else None
+    if found:
+        return found
+    dirs = [Path(d) for d in program_dirs()] + [HOME / '.local' / 'bin', Path(os.environ.get('APPDATA') or HOME) / 'npm']
+    files = (d / (_COMMANDS[name] + end) for d in dirs for end in (('.exe', '.cmd') if os.name == 'nt' else ('',)))
+    for p in files:
+        try:
+            if p.is_file():
+                return str(p)
+        except OSError:
+            pass
+    return None
+
+
+def login_gap(name, data):
+    """Why a service gave no limits: 'login' when nobody is signed in to its program, 'program' when that is not
+    on this computer, None when it answered or when the reason is something else. When in doubt, None.
+    Claude's `data` can be the last answer from before its sign-in ended."""
+    data = data or {}
+    try:
+        if name == 'claude':
+            try:
+                stored = json.loads((login_folder('claude') / '.credentials.json').read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                stored = {}
+            login = stored.get('claudeAiOauth') or {}
+            gone = _claude_ended(login) if login.get('accessToken') else not data
+        elif name == 'codex':
+            if data.get('source') == 'service':
+                return None
+            home = Path(os.environ.get('CODEX_HOME') or HOME / '.codex')
+            config = home / 'config.toml'
+            if config.is_file() and 'cli_auth_credentials_store' in config.read_text(encoding='utf-8'):
+                return None                              # the login may be where it cannot be seen
+            try:
+                stored = json.loads((home / 'auth.json').read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                stored = {}
+            gone = not (stored.get('tokens') or stored.get('OPENAI_API_KEY'))
+        elif name == 'mistral':
+            gone = bool(data.get('signed_out')) or not data and not _mistral_key()
+        elif name == 'antigravity':
+            binary = _agy_binary()
+            if not binary:
+                return 'program'
+            gone = not data and _run([binary, 'login', '--status'], 20, str(Path(binary).parent))[1] == 1
+        else:
+            return None
+    except Exception as exc:                             # half-written, or it did not answer: ask next time
+        _dbg(f'{name} login: {type(exc).__name__}')
+        return None
+    return ('login' if program(name) else 'program') if gone else None
+
+
 def installed():
     """{service: 'login' or 'program'} for what this computer has: a stored login, or only the
     program. For Antigravity 'login' means that agy is here, 'program' only the Antigravity app.
     Nothing is started and no network is used; a service that is missing was not found."""
     out = {name: 'login' for name, value in login_state().items() if value}
     local = Path(os.environ.get('LOCALAPPDATA') or HOME)
-    dirs = [Path(d) for d in program_dirs()] + [HOME / '.local' / 'bin', Path(os.environ.get('APPDATA') or HOME) / 'npm']
-    for name, command, apps in (
-            ('claude', 'claude', ()),
-            ('codex', 'codex', ()),
-            ('cursor', 'cursor-agent', (local / 'Programs' / 'cursor' / 'Cursor.exe',)),
-            ('mistral', 'vibe', ()),
-            ('antigravity', None, (local / 'Programs' / 'antigravity' / 'Antigravity.exe',))):
+    for name, app in (('claude', None), ('codex', None), ('mistral', None),
+                      ('cursor', local / 'Programs' / 'cursor' / 'Cursor.exe'),
+                      ('antigravity', local / 'Programs' / 'antigravity' / 'Antigravity.exe')):
         if name in out:
             continue
-        files = [d / (command + end) for d in dirs if command for end in (('.exe', '.cmd') if os.name == 'nt' else ('',))]
         try:
-            if any(p.is_file() for p in (*files, *apps)):
+            if app and app.is_file() or program(name):
                 out[name] = 'program'
         except OSError:
             pass
     return out
+
+
+def forget_account(name):
+    """Another folder can be another account: its predecessor's numbers go, also Claude's saved ones."""
+    forget([name])
+    if name == 'claude':
+        _remote_cache.update(data=None, loaded=True)
+        try:
+            _snapshot_path().unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def forget(changed=None):
@@ -1190,7 +1331,8 @@ def answered(name, res):
 
 
 def collect_all(enabled=None, on_result=None, on_raw=None):
-    """Run every collector; returns per-service live snapshots under *_remote / *_rl keys.
+    """Run every collector; returns per-service live snapshots under *_remote / *_rl keys, and under 'logins'
+    the login_gap of the services that have one.
     on_raw gets what is known so far after each answer."""
     res = {}
     enabled = enabled or {}
@@ -1225,5 +1367,9 @@ def collect_all(enabled=None, on_result=None, on_raw=None):
             except Exception as exc:
                 _dbg(f'{name} failed: {type(exc).__name__}')
                 res[name] = None
+            service = name.split('_')[0]
+            gap = login_gap(service, res[name])
+            if gap:
+                res['logins'] = {**res.get('logins', {}), service: gap}
             push(name)
     return res

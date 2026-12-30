@@ -52,7 +52,7 @@ def day(dt, year=False):
 
 # remarks that readers write with a number or a name inside
 _NOTES = ((r'read (\d+)([dhm]) ago', 'read {} ago'), (r'(\d+)([dhm])-old snapshot', '{} old snapshot'),
-          (r'signed out, open (.+)', 'signed out, open {}'), (r'([\d,.]+) left', '{} left'))
+          (r'([\d,.]+) left', '{} left'))
 
 
 def note(text):
@@ -245,14 +245,6 @@ TEXT = {
          "trovato",
          "znaleziono",
          "encontrado"),
-    "not signed in":
-        ("giriş yapılmamış",
-         "nicht angemeldet",
-         "sin iniciar sesión",
-         "non connecté",
-         "accesso non eseguito",
-         "brak logowania",
-         "sem login"),
     "by hand":
         ("elle",
          "von Hand",
@@ -453,14 +445,6 @@ TEXT = {
          "non comunicato",
          "nie podano",
          "não informado"),
-    "signed out, open {}":
-        ("çıkış yapılmış, {} aç",
-         "abgemeldet, {} öffnen",
-         "sesión cerrada, abre {}",
-         "déconnecté, ouvrez {}",
-         "disconnesso, apri {}",
-         "wylogowano, otwórz {}",
-         "desconectado, abra {}"),
     "awaiting next reading":
         ("sonraki okuma bekleniyor",
          "wartet auf die nächste Messung",
@@ -711,6 +695,30 @@ TEXT = {
          "{} di {} usati",
          "Wykorzystano {} z {}",
          "{} de {} usados"),
+    "Low balance warning ({}, 0 = off)":
+        ("Düşük bakiye uyarısı ({}, 0 = kapalı)",
+         "Warnung bei Guthaben unter ({}, 0 = aus)",
+         "Aviso de saldo bajo ({}, 0 = no)",
+         "Alerte de solde bas ({}, 0 = non)",
+         "Avviso di saldo basso ({}, 0 = no)",
+         "Ostrzeżenie o niskim saldzie ({}, 0 = nie)",
+         "Aviso de saldo baixo ({}, 0 = não)"),
+    "Enter the amount as a number, such as 5 or 12.50.":
+        ("Tutarı sayı olarak gir, örneğin 5 veya 12,50.",
+         "Gib den Betrag als Zahl ein, zum Beispiel 5 oder 12,50.",
+         "Escribe el importe como número, por ejemplo 5 o 12,50.",
+         "Saisissez le montant sous forme de nombre, par exemple 5 ou 12,50.",
+         "Inserisci l'importo come numero, ad esempio 5 o 12,50.",
+         "Wpisz kwotę jako liczbę, na przykład 5 lub 12,50.",
+         "Digite o valor como número, por exemplo 5 ou 12,50."),
+    "low balance, {}":
+        ("bakiye azaldı, {}",
+         "wenig Guthaben, {}",
+         "saldo bajo, {}",
+         "solde bas, {}",
+         "saldo basso, {}",
+         "niskie saldo, {}",
+         "saldo baixo, {}"),
     "Balance: {}":
         ("Bakiye: {}",
          "Guthaben: {}",
@@ -1687,6 +1695,54 @@ TEXT = {
          "Accesso richiesto",
          "Wymagane logowanie",
          "Login necessário"),
+    "{} is not installed":
+        ("{} kurulu değil",
+         "{} ist nicht installiert",
+         "{} no está instalado",
+         "{} n’est pas installé",
+         "{} non è installato",
+         "{}: program nie jest zainstalowany",
+         "{} não está instalado"),
+    "ClaWus reads the limits through it. Install it, then sign in here.":
+        ("ClaWus limitleri onun üzerinden okur. Önce kur, sonra buradan giriş yap.",
+         "ClaWus liest die Limits darüber. Installiere es und melde dich dann hier an.",
+         "ClaWus lee los límites a través de él. Instálalo y luego inicia sesión aquí.",
+         "ClaWus lit les limites par ce programme. Installez-le, puis connectez-vous ici.",
+         "ClaWus legge i limiti tramite questo programma. Installalo, poi accedi qui.",
+         "ClaWus odczytuje limity przez ten program. Zainstaluj go, a potem zaloguj się tutaj.",
+         "O ClaWus lê os limites por meio dele. Instale-o e depois faça login aqui."),
+    "Install":
+        ("Kur",
+         "Installieren",
+         "Instalar",
+         "Installer",
+         "Installa",
+         "Zainstaluj",
+         "Instalar"),
+    "Finish the sign-in in the window of {}.":
+        ("Girişi {} penceresinde tamamla.",
+         "Schließe die Anmeldung im Fenster von {} ab.",
+         "Termina de iniciar sesión en la ventana de {}.",
+         "Terminez la connexion dans la fenêtre de {}.",
+         "Completa l’accesso nella finestra di {}.",
+         "Dokończ logowanie w oknie {}.",
+         "Conclua o login na janela do {}."),
+    "The sign-in was not finished. Try again.":
+        ("Giriş tamamlanmadı. Yeniden dene.",
+         "Die Anmeldung wurde nicht abgeschlossen. Versuche es erneut.",
+         "No se completó el inicio de sesión. Inténtalo de nuevo.",
+         "La connexion n’a pas abouti. Réessayez.",
+         "L’accesso non è stato completato. Riprova.",
+         "Logowanie nie zostało ukończone. Spróbuj ponownie.",
+         "O login não foi concluído. Tente novamente."),
+    "{} opens in a window of its own; you sign in through your browser.":
+        ("{} kendi penceresinde açılır; girişi tarayıcında yaparsın.",
+         "{} öffnet sich in einem eigenen Fenster; du meldest dich im Browser an.",
+         "{} se abre en su propia ventana; inicias sesión en el navegador.",
+         "{} s’ouvre dans sa propre fenêtre ; vous vous connectez dans le navigateur.",
+         "{} si apre in una finestra propria; accedi nel browser.",
+         "{} otworzy się w osobnym oknie; zalogujesz się w przeglądarce.",
+         "{} abre em uma janela própria; você faz login no navegador."),
     "Waiting for your browser…":
         ("Tarayıcın bekleniyor…",
          "Warten auf den Browser…",
@@ -1727,6 +1783,46 @@ TEXT = {
          "La pagina di Cursor si apre nel browser. L’accesso resta cifrato su questo computer.",
          "Strona Cursor otworzy się w przeglądarce. Logowanie jest przechowywane na tym komputerze w postaci zaszyfrowanej.",
          "A página do Cursor abre no navegador. O login fica criptografado neste computador."),
+    "Sign-in folder":
+        ("Giriş klasörü",
+         "Anmeldeordner",
+         "Carpeta de inicio de sesión",
+         "Dossier de connexion",
+         "Cartella di accesso",
+         "Folder logowania",
+         "Pasta de login"),
+    "Choose…":
+        ("Seç…",
+         "Wählen…",
+         "Elegir…",
+         "Choisir…",
+         "Scegli…",
+         "Wybierz…",
+         "Escolher…"),
+    "Usual folder":
+        ("Varsayılan klasör",
+         "Standardordner",
+         "Carpeta habitual",
+         "Dossier habituel",
+         "Cartella predefinita",
+         "Folder domyślny",
+         "Pasta padrão"),
+    "There is a sign-in in this folder.":
+        ("Bu klasörde giriş var.",
+         "In diesem Ordner gibt es eine Anmeldung.",
+         "En esta carpeta hay un inicio de sesión.",
+         "Ce dossier contient une connexion.",
+         "In questa cartella c’è un accesso.",
+         "W tym folderze jest zapisane logowanie.",
+         "Há um login nesta pasta."),
+    "No sign-in in this folder yet. After saving, sign in on the card.":
+        ("Bu klasörde henüz giriş yok. Kaydettikten sonra karttan giriş yap.",
+         "In diesem Ordner gibt es noch keine Anmeldung. Melde dich nach dem Speichern auf der Karte an.",
+         "En esta carpeta aún no hay un inicio de sesión. Después de guardar, inicia sesión en la tarjeta.",
+         "Ce dossier ne contient pas encore de connexion. Après l’enregistrement, connectez-vous sur la carte.",
+         "In questa cartella non c’è ancora un accesso. Dopo aver salvato, accedi dalla scheda.",
+         "W tym folderze nie ma jeszcze logowania. Po zapisaniu zaloguj się na karcie.",
+         "Ainda não há login nesta pasta. Depois de salvar, faça login no cartão."),
     "Signed in for ClaWus":
         ("ClaWus için giriş yapıldı",
          "Für ClaWus angemeldet",

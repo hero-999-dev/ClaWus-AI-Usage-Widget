@@ -15,12 +15,13 @@ import widget
 
 OUT = Path(__file__).parent / 'simulation'
 EXTRA = ['Grok', 'Copilot', 'Kimi', 'Qwen', 'DeepSeek', 'Perplexity', 'Windsurf']
+CURSOR = dict(h5='Auto', week='API', month='Total')          # its three rows are all monthly
 USED = [(38, 59, 29), (12, 92, 10), (22, 71, 45), (8, 34, 74), (55, 18, 91)]
 
 
 def fake(key, _s, _nu, now_l, remote=None):
     values = USED[list(widget.SERVICES).index(key) % len(USED)]
-    hours = dict(h5=3, week=77, month=210)
+    hours = dict(h5=3, week=77, month=210) if key != 'cursor' else dict.fromkeys(CURSOR, 210)
     return {w: dict(pct=p, reset_l=now_l + datetime.timedelta(hours=hours[w]), used=None, limit=1)
             for (w, _), p in zip(widget.WINDOWS, values)}
 
@@ -36,6 +37,7 @@ def main(counts=range(0, 13)):
     tk.Tk.mainloop = lambda self, n=0: None
     app = app_class()
     app._remote = {k: {} for k in widget.SERVICES}
+    app._remote['cursor'] = {w: dict(label=name, period='month') for w, name in CURSOR.items()}
     app._show()
     OUT.mkdir(exist_ok=True)
     sizes = {}

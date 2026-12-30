@@ -64,7 +64,7 @@ class LanguageTests(unittest.TestCase):
     def test_remarks_with_numbers(self):
         language.use('tr')
         for english, turkish in (('read 5m ago', '5 dk önce okundu'), ('3h-old snapshot', '3 sa önceki veri'),
-                                 ('12 left', '12 kaldı'), ('signed out, open Claude', 'çıkış yapılmış, Claude aç'),
+                                 ('12 left', '12 kaldı'),
                                  ('Fable', 'Fable'), (None, None)):
             self.assertEqual(language.note(english), turkish)
         self.assertEqual(widget.fmt_countdown(datetime.timedelta(days=3, hours=4)), '3 g 4 sa')

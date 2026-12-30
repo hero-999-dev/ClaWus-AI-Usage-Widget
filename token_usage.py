@@ -300,7 +300,8 @@ def work(path, parent=None):
         k32 = ctypes.WinDLL('kernel32')
         k32.OpenProcess.restype = ctypes.c_void_p
         handle = k32.OpenProcess(0x100000, False, int(parent))              # SYNCHRONIZE
-        if not handle:                                      # ClaWus ended while this process was starting
+        # ClaWus ended while this process was starting; Windows still knows it as long as anyone holds a handle
+        if not handle or k32.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 0:
             return 1
         threading.Thread(target=lambda: (k32.WaitForSingleObject(ctypes.c_void_p(handle), 0xFFFFFFFF),
                                          os._exit(1)), daemon=True).start()
