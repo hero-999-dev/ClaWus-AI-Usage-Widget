@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+import collectors
 import office_dashboard as ui
 import office_bridge as bridge
 import widget
@@ -949,6 +950,42 @@ class WidgetLayout(unittest.TestCase):
             a._visible = False
             a._pop.withdraw()
 
+    def test_a_second_account_comes_and_goes(self):
+        a = self.app
+        a._sync_settings = lambda key=None: None
+        self.addCleanup(widget.SERVICES.pop, 'claude-2', None)
+        self.addCleanup(collectors.drop_account, 'claude-2')
+        with patch.object(collectors, 'HOME', self.path.parent), patch('tkinter.messagebox.showwarning') as warned, \
+                patch.object(a, '_rescan'), patch.object(a, '_draw_icon'):
+            a._open_config(a._new_account('claude'), adding=True)
+            a._cfg_drafts['claude-2']['folder'] = str(self.path.parent / '.claude')      # that of the first account
+            a._save_config()
+            self.assertEqual((warned.call_count, 'claude-2' in widget.SERVICES), (1, False))
+            a._cfg_drafts['claude-2']['folder'] = str(self.path.parent / '.claude-2')
+            a._save_config()
+            self.assertEqual(list(widget.SERVICES)[:2], ['claude', 'claude-2'])
+            self.assertEqual((widget.SERVICES['claude-2']['name'], a._new_account('claude')), ('Claude 2', 'claude-3'))
+            self.assertEqual(collectors.ACCOUNTS, {'claude-2': str(self.path.parent / '.claude-2')})
+            a._open_config('claude-2')
+            for name, taken in (('chatgpt / codex', 1), ('', 1), ('x' * 21, 1), ('claude 2', 0), ('  My  work ', 0)):
+                warned.reset_mock()
+                if not a._cfg_dlg.winfo_exists():
+                    a._open_config('claude-2')
+                a._cfg_vars['name'].set(name)
+                a._rebuild_config_body()                 # another mode or folder keeps what was typed
+                a._save_config()
+                self.assertEqual(warned.call_count, taken, name)
+            self.assertEqual((widget.SERVICES['claude-2']['name'], a.S['services']['claude-2']['name']), ('My work',) * 2)
+            self.assertEqual(widget.SERVICES['claude']['name'], 'Claude')
+            a._open_config('claude')
+            self.assertNotIn('name', a._cfg_vars)        # the services themselves keep theirs
+            a._cfg_dlg.destroy()
+            a.S['icon'] = 'claude-2'
+            a._open_config('claude-2')
+            a._remove_own('claude-2')
+        self.assertNotIn('claude-2', a.S['services'])
+        self.assertEqual((collectors.ACCOUNTS, a.S['icon']), ({}, 'all'))
+
     def test_add_menu_brings_a_hidden_service_back(self):
         a = self.app
         for i, key in enumerate(widget.SERVICES):
@@ -964,7 +1001,8 @@ class WidgetLayout(unittest.TestCase):
         for found, note in (({}, 'Sign in'), ({key: 'program'}, 'Sign in'), ({key: 'login'}, 'found')):       # Cursor
             a._add_closed = 0
             with patch.object(widget.collectors, 'installed', return_value=found):
-                self.assertEqual(rows(), [(name, note), ('API', 'Connect')])
+                self.assertEqual(rows(), [(name, note), ('Claude: another account', ''),
+                                      ('ChatGPT: another account', ''), ('API', 'Connect')])
             a._close_add()
         with patch.object(a, '_hidden', return_value=['antigravity']), \
                 patch.object(widget.collectors, 'installed', return_value={'antigravity': 'program'}):

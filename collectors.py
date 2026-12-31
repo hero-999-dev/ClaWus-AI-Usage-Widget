@@ -24,19 +24,19 @@ def _app_dir():
             if getattr(sys, 'frozen', False) else Path(__file__).parent)
 
 
-def _snapshot_path():
+def _snapshot_path(key='claude'):
     """Last good Claude usage snapshot (percentages and resets, no token)."""
-    return _app_dir() / 'clawus-claude-snapshot.json'
+    return _app_dir() / f'clawus-{key}-snapshot.json'
 
 
-def drop_snapshot():
+def drop_snapshot(key='claude'):
     try:
-        _snapshot_path().unlink(missing_ok=True)
+        _snapshot_path(key).unlink(missing_ok=True)
     except OSError:
         pass
 
 
-VERSION = '3.0.0'
+VERSION = '3.1.0'
 
 
 LOG_MAX = 256 * 1024                # bytes
@@ -128,13 +128,57 @@ FOLDERS = {'claude': ('CLAUDE_CONFIG_DIR', '.claude', '.credentials.json'), 'cod
 _chosen = {}                 # service -> (the folder chosen here, what the variable was before)
 
 
+# More accounts of these services, each with a folder of its own: 'claude-2' -> folder. Their folder is handed over
+# with each call and never set as a variable, so that the accounts cannot mix.
+ACCOUNTS = {}
+MAX_ACCOUNTS = 5             # of one service, the first one included
+_account_caches = {}
+
+
+def base(key):
+    """The service of an account: 'claude' for 'claude-2'. Every other key is its own."""
+    name, _, number = key.partition('-')
+    return name if name in FOLDERS and number.isdigit() else key
+
+
+def _account_cache(key):
+    if key == base(key):
+        return {'claude': _remote_cache, 'codex': _codex_cache}[key]
+    return _account_caches.setdefault(key, {'at': 0.0, 'data': None, 'retry': 0.0, 'loaded': False})
+
+
+def account_environment(key):
+    """The environment for a program that works for this account; None: the one of ClaWus."""
+    return {**os.environ, FOLDERS[base(key)][0]: ACCOUNTS[key]} if key in ACCOUNTS else None
+
+
+def folder_taken(key, folder):
+    """True when another account of the same service already reads this folder ('' is the usual one)."""
+    def plain(path):
+        return os.path.normcase(os.path.realpath(path))
+    mine = plain(folder or HOME / FOLDERS[base(key)][1])
+    return any(plain(login_folder(k)) == mine for k in (base(key), *list(ACCOUNTS)) if k != key and base(k) == base(key))
+
+
+def drop_account(key):
+    """Forget one of the additional accounts. Its folder and its sign-in stay as they are."""
+    ACCOUNTS.pop(key, None)
+    _account_caches.pop(key, None)
+    drop_snapshot(key)
+
+
 def login_folder(name):
+    if name in ACCOUNTS:
+        return Path(ACCOUNTS[name])
     variable, usual, _file = FOLDERS[name]
     return Path(os.environ.get(variable) or HOME / usual)
 
 
 def use_folder(name, folder):
     """Read this service from `folder`; '' goes back to the usual one. True when that changed something."""
+    if name != base(name):
+        changed, ACCOUNTS[name] = ACCOUNTS.get(name) != folder, folder
+        return changed
     variable = FOLDERS[name][0]
     now, before = _chosen.get(name) or ('', os.environ.get(variable))
     if folder == now:
@@ -162,22 +206,24 @@ def own_environment():
 
 def has_login(name, folder):
     try:
-        return (Path(folder) / FOLDERS[name][2]).is_file()
+        return (Path(folder) / FOLDERS[base(name)][2]).is_file()
     except OSError:
         return False
 
 
 def picked_folder(name, folder):
     """The folder meant by a choice: the user's folder above it, `C:\\Users\\x` for `C:\\Users\\x\\.claude`, counts too."""
-    inside = Path(folder) / FOLDERS[name][1]
+    inside = Path(folder) / FOLDERS[base(name)][1]
     return str(inside if has_login(name, inside) and not has_login(name, folder) else Path(folder))
 
-def claude_plan_info():
-    """The plan's name from Claude Code's local config, ~/.claude.json."""
-    plan = 'Pro'
+def claude_plan_info(key='claude', plan='Pro'):
+    """The plan's name from Claude Code's local config, ~/.claude.json; `plan` when that cannot be read."""
     try:
-        moved = os.environ.get('CLAUDE_CONFIG_DIR')
-        d = json.loads((Path(moved) / '.claude.json' if moved else CLAUDE_JSON).read_text(encoding='utf-8'))
+        moved = ACCOUNTS.get(key) or os.environ.get('CLAUDE_CONFIG_DIR')
+        file = Path(moved) / '.claude.json' if moved else CLAUDE_JSON
+        if key in ACCOUNTS and not file.is_file() and Path(moved) == HOME / '.claude':
+            file = CLAUDE_JSON
+        d = json.loads(file.read_text(encoding='utf-8'))
         oa = d.get('oauthAccount') or {}
         tier = oa.get('organizationRateLimitTier') or 'default_claude_ai'
         if 'max_20x' in tier:
@@ -399,11 +445,11 @@ def _mark(token):
     return hashlib.sha256(token.encode()).digest()
 
 
-def _claude_ended(login):
+def _claude_ended(login, key='claude'):
     """True when Anthropic refused the stored token and Claude Code cannot renew it by itself. A token that only
     ran out is no reason: Claude Code renews it the next time it is used. One that should still be valid counts
     from its second refusal, ten minutes after the first."""
-    mark, times = _remote_cache.get('refused') or (None, 0)
+    mark, times = _account_cache(key).get('refused') or (None, 0)
     if mark != _mark(login['accessToken']):
         return False
     now, renew_until = time.time() * 1000, login.get('refreshTokenExpiresAt')
@@ -412,10 +458,10 @@ def _claude_ended(login):
     return times > 1 and (login.get('expiresAt') or 0) > now
 
 
-def claude_remote_usage(max_age=120):
+def claude_remote_usage(max_age=120, key='claude'):
     """Fetch live plan usage from Anthropic's OAuth usage endpoint.
 
-    Uses the token Claude Code stores in ~/.claude/.credentials.json.
+    Uses the token Claude Code stores in ~/.claude/.credentials.json, or in the account's folder.
     Returns {'h5'|'week': dict(pct, reset, pool=None, observed=when it was read, in seconds),
              'month': the model-scoped weekly limit (Fable) with period='week',
              'scoped': the weekly limits of all models, that one included,
@@ -427,29 +473,30 @@ def claude_remote_usage(max_age=120):
     """
     import time as _time
     now = _time.time()
-    if not _remote_cache.get('loaded'):
+    cache = _account_cache(key)
+    if not cache.get('loaded'):
         # after a restart, show the last snapshot until the server answers
-        _remote_cache['loaded'] = True
+        cache['loaded'] = True
         try:
-            snap = json.loads(_snapshot_path().read_text(encoding='utf-8'))
-            if _remote_cache['data'] is None and isinstance(snap['data'], dict) and snap['data']:
+            snap = json.loads(_snapshot_path(key).read_text(encoding='utf-8'))
+            if cache['data'] is None and isinstance(snap['data'], dict) and snap['data']:
                 at = float(snap.get('at', 0))
                 _claude_held(dict(data=snap['data'], at=at))     # raises when it is not usable
-                _remote_cache.update(data=snap['data'], at=at, ok=at)
+                cache.update(data=snap['data'], at=at, ok=at)
         except Exception:
             pass
-    if now - _remote_cache['at'] < max_age and _remote_cache['data'] is not None:
-        return _last(_remote_cache, now, None)
-    if now < _remote_cache['retry']:          # backing off after a failure or an unknown answer
-        return _last(_remote_cache, now, None)
+    if now - cache['at'] < max_age and cache['data'] is not None:
+        return _last(cache, now, None)
+    if now < cache['retry']:          # backing off after a failure or an unknown answer
+        return _last(cache, now, None)
     try:
-        creds = json.loads((login_folder('claude') / '.credentials.json')
+        creds = json.loads((login_folder(key) / '.credentials.json')
                            .read_text(encoding='utf-8'))
         tok = (creds.get('claudeAiOauth') or {}).get('accessToken')
     except FileNotFoundError:
         return None
     except Exception:                         # half-written while Claude Code renews its login
-        return _last(_remote_cache, now, None)
+        return _last(cache, now, None)
     if not tok:
         return None
     req = urllib.request.Request(
@@ -464,18 +511,18 @@ def claude_remote_usage(max_age=120):
         _dbg(f"claude_remote failed: {type(exc).__name__} {_why(exc)}")
         # 401/429: asking again every minute only extends the block
         code = getattr(exc, 'code', None)
-        _remote_cache['retry'] = now + (600 if code in (401, 429) else 120)
+        cache['retry'] = now + (600 if code in (401, 429) else 120)
         if code == 401:
-            mark, (last, times) = _mark(tok), _remote_cache.get('refused') or (None, 0)
-            _remote_cache['refused'] = mark, times + 1 if mark == last else 1
+            mark, (last, times) = _mark(tok), cache.get('refused') or (None, 0)
+            cache['refused'] = mark, times + 1 if mark == last else 1
         # keep showing the last good snapshot: its reset times stay right,
         # and the widget rolls a window forward once its reset has passed
-        return _last(_remote_cache, now, None)
+        return _last(cache, now, None)
     out, why = {}, []
     if not isinstance(data, dict):
         why.append('answer ' + type(data).__name__)
         data = {}
-    held, models = _claude_held(_remote_cache)
+    held, models = _claude_held(cache)
     known = False
     for w, field in (('h5', 'five_hour'), ('week', 'seven_day')):
         pct, bad = _claude_pct(data[field], 'utilization') if field in data else (None, 'missing')
@@ -496,22 +543,24 @@ def claude_remote_usage(max_age=120):
     try:
         credit = _claude_credit(data)
     except (AttributeError, TypeError, ValueError, ArithmeticError) as exc:
-        credit = (_remote_cache['data'] or {}).get('credit')
+        credit = (cache['data'] or {}).get('credit')
         why.append('credit ' + type(exc).__name__)
     if credit:
         out['credit'] = credit
     if why:
-        _unknown(_remote_cache, 'claude answer', ', '.join(dict.fromkeys(why)), now, 120)
+        _unknown(cache, 'claude answer', ', '.join(dict.fromkeys(why)), now, 120)
     else:
-        _remote_cache.update(why=None, retry=0.0 if out else now + 120)
+        cache.update(why=None, retry=0.0 if out else now + 120)
     if not known:
-        return _last(_remote_cache, now, None)
-    _remote_cache.update(at=now, ok=now, data=out, refused=None)
+        return _last(cache, now, None)
+    cache.update(at=now, ok=now, data=out, refused=None)
     try:
-        _snapshot_path().write_text(json.dumps({'at': now, 'data': out}), encoding='utf-8')
+        if key != 'claude' and key not in ACCOUNTS:      # removed meanwhile
+            return None
+        _snapshot_path(key).write_text(json.dumps({'at': now, 'data': out}), encoding='utf-8')
     except Exception:
         pass
-    return _last(_remote_cache, now, None)
+    return _last(cache, now, None)
 
 
 # ── Codex / ChatGPT: server rate-limit snapshots ─────────────────────────────
@@ -549,7 +598,7 @@ def _codex_rl_record(d, s):
     return None
 
 
-def codex_rate_limits():
+def codex_rate_limits(key='codex'):
     """Latest server rate-limit snapshot from local Codex sessions.
 
     Returns {'plan': 'plus', 'fetched': utc_dt,
@@ -557,19 +606,19 @@ def codex_rate_limits():
              'credits': {unlimited, has, balance}} or None.
     """
     out = []
-    base = Path(os.environ.get('CODEX_HOME') or HOME / '.codex') / 'sessions'
-    if base.is_dir():
+    sessions, kind = login_folder(key) / 'sessions', 'codex_rl' if key == 'codex' else 'codex_rl ' + key
+    if sessions.is_dir():
         def written(p):
             try:
                 return os.stat(p).st_mtime
             except OSError:
                 return 0.0
         newest = 0.0
-        for mtime, p in sorted(((written(p), p) for p in _recent_jsonl(base, 'codex_rl')),
+        for mtime, p in sorted(((written(p), p) for p in _recent_jsonl(sessions, kind)),
                                key=lambda x: x[0], reverse=True):
             if mtime < newest:       # last written before the snapshot in hand: nothing newer there
                 break
-            ev = _scan('codex_rl', p, b'rate_limits', _codex_rl_record)
+            ev = _scan(kind, p, b'rate_limits', _codex_rl_record)
             out.extend(ev)
             for ts, _rl in ev:
                 newest = max(newest, ts.replace(tzinfo=timezone.utc).timestamp())
@@ -627,16 +676,16 @@ def _codex_binary():
     return next((str(p) for p in npm.glob('codex/node_modules/@openai/*/vendor/*/bin/' + exe)), None)
 
 
-def _codex_live():
+def _codex_live(key='codex'):
     """Ask the installed Codex for the account's limits (account/rateLimits/read of its app-server).
     No model is called and the login stays with Codex. None when it cannot say."""
     import subprocess
     import threading
     binary = _codex_binary()
-    if not binary:
+    if not binary or key in ACCOUNTS and not login_folder(key).is_dir():
         return None
     try:
-        proc = subprocess.Popen([binary, 'app-server'], cwd=str(Path(binary).parent),
+        proc = subprocess.Popen([binary, 'app-server'], cwd=str(Path(binary).parent), env=account_environment(key),
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except OSError:
@@ -659,7 +708,7 @@ def _codex_live():
                 send({'method': 'initialized'})
                 send({'id': 2, 'method': 'account/rateLimits/read'})
             elif message.get('id') == 2:
-                return codex_answer(message.get('result'))
+                return codex_answer(message.get('result'), key)
     except (OSError, ValueError, AttributeError):
         pass
     finally:
@@ -677,7 +726,7 @@ def _codex_live():
     return None
 
 
-def codex_answer(result):
+def codex_answer(result, key='codex'):
     """The app-server's answer in the shape of a session file's record."""
     if not isinstance(result, dict):
         return None
@@ -696,7 +745,7 @@ def codex_answer(result):
     unread = {}
     known = office_bridge.codex_windows(old, unread)
     if unread:
-        _unknown(_codex_cache, 'codex answer', ', '.join(unread.values()), time.time())
+        _unknown(_account_cache(key), 'codex answer', ', '.join(unread.values()), time.time())
     if not known:
         return None
     return dict(_codex_reading(datetime.now(timezone.utc).replace(tzinfo=None), old), source='service')
@@ -712,23 +761,24 @@ def _codex_kept(new, held):
     return {**new, **kept} if kept else new
 
 
-def codex_usage():
+def codex_usage(key='codex'):
     """Live limits from Codex itself, at most every five minutes. The session files, which only
     change while Codex is used on this computer, are the fallback. A window that is null or missing in the
     answer does not exist; one that is there but unreadable keeps its last live reading."""
     now = time.time()
-    held = _codex_cache['data']
-    if held and now - _codex_cache['at'] < 300:
+    cache, more = _account_cache(key), () if key == 'codex' else (key,)
+    held = cache['data']
+    if held and now - cache['at'] < 300:
         return held
-    if now >= _codex_cache['retry']:
-        live = _codex_live()
+    if now >= cache['retry']:
+        live = _codex_live(*more)
         if live:
-            _codex_cache.update(at=now, data=_codex_kept(live, held), retry=0.0)
+            cache.update(at=now, data=_codex_kept(live, held), retry=0.0)
             if not live.get('unread'):
-                _codex_cache['why'] = None
-            return _codex_cache['data']
-        _codex_cache['retry'] = now + 300
-    known = [r for r in (held, codex_rate_limits()) if r]
+                cache['why'] = None
+            return cache['data']
+        cache['retry'] = now + 300
+    known = [r for r in (held, codex_rate_limits(*more)) if r]
     return _codex_kept(max(known, key=lambda r: r['fetched']), held) if known else None
 
 
@@ -1283,7 +1333,8 @@ def copilot_usage(max_age=1800):
 def measured_at():
     # The cache times reflect successful responses, never the UI's repaint time.
     # Refresh sets `at` to 0 to ask again, so `ok` comes first.
-    return {k: v.get('ok') or v.get('at') for k, v in [('claude', _remote_cache), ('cursor', _cursor_cache),
+    more = [(k, _account_cache(k)) for k in list(ACCOUNTS) if base(k) == 'claude']
+    return {k: v.get('ok') or v.get('at') for k, v in [*more, ('claude', _remote_cache), ('cursor', _cursor_cache),
             ('mistral', _mistral_cache), ('google', _antigravity_cache), ('copilot', _copilot_cache)]}
 
 
@@ -1293,13 +1344,12 @@ def login_state():
     only agy can read its limits, and agy may keep a login that is not visible here."""
     import hashlib
 
-    def claude():
-        d = json.loads((login_folder('claude') / '.credentials.json').read_text(encoding='utf-8'))
+    def claude(key='claude'):
+        d = json.loads((login_folder(key) / '.credentials.json').read_text(encoding='utf-8'))
         return (d.get('claudeAiOauth') or {}).get('accessToken')
 
-    def codex():             # the account: its tokens change by themselves
-        home = Path(os.environ.get('CODEX_HOME') or HOME / '.codex')
-        d = json.loads((home / 'auth.json').read_text(encoding='utf-8'))
+    def codex(key='codex'):  # the account: its tokens change by themselves
+        d = json.loads((login_folder(key) / 'auth.json').read_text(encoding='utf-8'))
         return (d.get('tokens') or {}).get('account_id')
 
     def cursor():
@@ -1329,7 +1379,8 @@ def login_state():
 
     out = {}
     for name, read in (('claude', claude), ('codex', codex), ('cursor', cursor), ('mistral', _mistral_key),
-                       ('antigravity', antigravity), ('copilot', copilot)):
+                       ('antigravity', antigravity), ('copilot', copilot),
+                       *((k, lambda k=k: {'claude': claude, 'codex': codex}[base(k)](k)) for k in list(ACCOUNTS))):
         try:
             value = read()
         except FileNotFoundError:
@@ -1345,6 +1396,7 @@ _COMMANDS = {'claude': 'claude', 'codex': 'codex', 'cursor': 'cursor-agent', 'mi
 
 def program(name):
     """The full path of a service's command-line program, or None. Absolute folders only, never a project folder."""
+    name = base(name)
     if name == 'antigravity':
         return _agy_binary()
     found = _codex_binary() if name == 'codex' else _copilot_binary() if name == 'copilot' else None
@@ -1364,19 +1416,19 @@ def login_gap(name, data):
     """Why a service gave no limits: 'login' when nobody is signed in to its program, 'program' when that is not
     on this computer, None when it answered or when the reason is something else. When in doubt, None.
     Claude's `data` can be the last answer from before its sign-in ended."""
-    data = data or {}
+    data, key, name = data or {}, name, base(name)
     try:
         if name == 'claude':
             try:
-                stored = json.loads((login_folder('claude') / '.credentials.json').read_text(encoding='utf-8'))
+                stored = json.loads((login_folder(key) / '.credentials.json').read_text(encoding='utf-8'))
             except FileNotFoundError:
                 stored = {}
             login = stored.get('claudeAiOauth') or {}
-            gone = _claude_ended(login) if login.get('accessToken') else not data
+            gone = _claude_ended(login, key) if login.get('accessToken') else not data
         elif name == 'codex':
             if data.get('source') == 'service':
                 return None
-            home = Path(os.environ.get('CODEX_HOME') or HOME / '.codex')
+            home = login_folder(key)
             config = home / 'config.toml'
             if config.is_file() and 'cli_auth_credentials_store' in config.read_text(encoding='utf-8'):
                 return None                              # the login may be where it cannot be seen
@@ -1424,12 +1476,9 @@ def installed():
 def forget_account(name):
     """Another folder can be another account: its predecessor's numbers go, also Claude's saved ones."""
     forget([name])
-    if name == 'claude':
-        _remote_cache.update(data=None, loaded=True)
-        try:
-            _snapshot_path().unlink(missing_ok=True)
-        except OSError:
-            pass
+    if base(name) == 'claude':
+        _account_cache(name).update(data=None, loaded=True)
+        drop_snapshot(name)
 
 
 def forget(changed=None):
@@ -1437,15 +1486,16 @@ def forget(changed=None):
     also drops their old answers and tokens. None (the Refresh button) keeps the last answers
     until new ones arrive, and keeps Claude's back-off."""
     caches = {'claude': _remote_cache, 'codex': _codex_cache, 'cursor': _cursor_cache,
-              'mistral': _mistral_cache, 'antigravity': _antigravity_cache, 'copilot': _copilot_cache}
+              'mistral': _mistral_cache, 'antigravity': _antigravity_cache, 'copilot': _copilot_cache,
+              **{k: _account_cache(k) for k in list(ACCOUNTS)}}
     for name in caches if changed is None else changed:
         cache = caches[name]
         if changed is None:
             if name != 'cursor':          # its cache age is also the reading's age, 60 s
                 cache['at'] = 0.0
-            if name != 'claude':
+            if base(name) != 'claude':
                 cache['retry'] = 0.0
-        elif name == 'claude':            # a renewed token is the usual change: keep the answer
+        elif base(name) == 'claude':      # a renewed token is the usual change: keep the answer
             cache.update(at=0.0, retry=0.0)
         else:
             cache.update(at=0.0, data=None, retry=0.0, why=None)
@@ -1455,9 +1505,15 @@ _LIVE = {'claude': 'claude_remote', 'codex': 'codex_rl', 'cursor': 'cursor_remot
          'mistral': 'mistral_remote', 'antigravity': 'antigravity_remote', 'copilot': 'copilot_remote'}
 
 
+def live_key(name):
+    """Where collect_all puts a service's answer: 'claude_remote', 'claude-2_remote'."""
+    found = _LIVE.get(base(name))
+    return found and found.replace(base(name), name, 1)
+
+
 def answered(name, res):
     """True when `res` holds this service's answer, also when that is "nothing"."""
-    return _LIVE.get(name) in res
+    return live_key(name) in res
 
 
 def collect_all(enabled=None, on_result=None, on_raw=None):
@@ -1480,14 +1536,16 @@ def collect_all(enabled=None, on_result=None, on_raw=None):
         except Exception as exc:
             _dbg('office export: ' + type(exc).__name__)
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    readers = {'claude': claude_remote_usage, 'codex': codex_usage}
+    more = [(live_key(k), lambda k=k: readers[base(k)](key=k)) for k in list(ACCOUNTS)]
+    with ThreadPoolExecutor(max_workers=6 + len(more)) as pool:
         running = {}
         for name, fn in (('codex_rl', codex_usage),
                          ('claude_remote', claude_remote_usage),
                          ('cursor_remote', cursor_usage),
                          ('mistral_remote', mistral_usage),
                          ('antigravity_remote', antigravity_usage),
-                         ('copilot_remote', copilot_usage)):
+                         ('copilot_remote', copilot_usage), *more):
             if enabled.get(name.split('_')[0], True):
                 running[pool.submit(fn)] = name
         push(None)
@@ -1499,6 +1557,8 @@ def collect_all(enabled=None, on_result=None, on_raw=None):
                 _dbg(f'{name} failed: {type(exc).__name__}')
                 res[name] = None
             service = name.split('_')[0]
+            if service in ACCOUNTS and base(service) == 'claude' and res[name]:     # signed in after the start: its plan
+                res[name] = {**res[name], 'plan': claude_plan_info(service, None)}
             gap = login_gap(service, res[name])
             if gap:
                 res['logins'] = {**res.get('logins', {}), service: gap}

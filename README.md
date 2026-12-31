@@ -1,4 +1,4 @@
-# ClaWus 3.0.0
+# ClaWus 3.1.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Cursor, Mistral, Antigravity and Copilot in one small window, and what your own API costs if you connect a key.
 
@@ -33,6 +33,8 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 **Claude, Codex, Mistral, Antigravity and Copilot:** when nobody is signed in, the card says **Sign in required**. **Sign in** opens the service's own program, which signs you in through your browser. If the program is missing, **Install** opens its page.
 
 **Claude or Codex in another folder:** click **...** on the card, then **Choose…** beside **Sign-in folder**. Limits and tokens are then read from that folder. Tokens already counted stay.
+
+**Two accounts of Claude or ChatGPT:** click **Add**, then **another account**, and give it a name, which you can change later in the card's settings. After you save, press **Sign in** on the new card. Each account has its own card, limits and messages, and a sign-in folder of its own; up to five for each service. To use the account in a terminal, set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` to that folder. Claude Code renews a sign-in only while the account is used, so the card of an unused account shows its last numbers. **Remove** in the card's settings takes away only the card; the folder and the sign-in stay.
 
 **Antigravity:** ClaWus reads its limits only through Antigravity's own command-line program, `agy`. Without it the card says **agy is not installed**, and you can enter the numbers by hand. The Gemini limits of a Google plan are on this card.
 

@@ -1,6 +1,7 @@
 # personal: never commit
 settings.json
 clawus-claude-snapshot.json
+clawus-claude-*-snapshot.json
 clawus-debug.log
 clawus-fault.log
 clawus-api.json

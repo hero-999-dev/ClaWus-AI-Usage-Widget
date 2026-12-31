@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 3.0.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 3.1.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -320,6 +320,20 @@ OWN = dict(name='', plans=(), default_plan='')
 def is_own(key):
     return key.startswith('own-')
 
+# Another account of Claude or Codex: 'claude-2', … with a name and a sign-in folder of its own (collectors.ACCOUNTS).
+base = collectors.base
+
+def is_account(key):
+    return base(key) != key
+
+def add_account(key, name):
+    """Its card follows those of the same service."""
+    SERVICES[key] = dict(SERVICES[base(key)], name=name)
+    first = [k for k in SERVICES if not is_account(k)]
+    rows = sorted(SERVICES.items(), key=lambda row: (first.index(base(row[0])), len(row[0]), row[0]))
+    SERVICES.clear()
+    SERVICES.update(rows)
+
 # Per-service row-label overrides (services whose real windows differ).
 # third row = a model's own weekly limit where the service has no monthly one
 ROW_LABELS = {'claude': {'month': 'Fable'}, 'antigravity': {'month': '3P week'}}
@@ -330,7 +344,7 @@ NO_WINDOW = {('codex', 'Pro'): ('h5',), ('copilot', ''): ('h5', 'week'),
 
 
 def plan_windows(key, plan):
-    return [(w, label) for w, label in WINDOWS if w not in NO_WINDOW.get((key, plan), ())]
+    return [(w, label) for w, label in WINDOWS if w not in NO_WINDOW.get((base(key), plan), ())]
 
 
 def theme_title(win, C):
@@ -374,7 +388,7 @@ OLD_SETTINGS = ('tz_label', 'season')
 
 def _default_service_cfg(key):
     cfg = dict(enabled=True, mode='manual' if is_own(key) else 'auto',
-               plan=SERVICES.get(key, OWN)['default_plan'], manual={})
+               plan=SERVICES.get(base(key), OWN)['default_plan'], manual={})
     for w, _ in WINDOWS:
         cfg['manual'][w] = dict(pct=0, reset='')
     return cfg
@@ -419,11 +433,15 @@ def load_cfg():
     # new here: no settings yet, or a folder copied from another computer. None: not marked yet.
     mark = d.get('computer')
     s['new_here'] = True if not (HERE / 'settings.json').exists() else mark and mark != this_computer()
-    for k in [k for k in SERVICES if is_own(k)]:
+    for k in [k for k in SERVICES if is_own(k) or is_account(k)]:
         del SERVICES[k]
+    collectors.ACCOUNTS.clear()
     for k, cfg in svc.items():
         if is_own(k) and isinstance(cfg, dict) and cfg.get('name'):
             SERVICES[k] = dict(OWN, name=str(cfg['name']))
+        elif is_account(k) and not s['new_here'] and isinstance(cfg, dict) and cfg.get('name') \
+                and isinstance(cfg.get('folder'), str) and cfg['folder']:
+            add_account(k, str(cfg['name']))         # a folder of another computer means nothing here
     if s['new_here']:                    # start with the services that are signed in on this computer
         found = collectors.installed()
         svc = {k: cfg for k, cfg in svc.items() if is_own(k)}
@@ -448,7 +466,7 @@ def load_cfg():
         s['services'][k].setdefault('manual', {})
         for w, _ in WINDOWS:
             s['services'][k]['manual'].setdefault(w, dict(pct=0, reset=''))
-    for k in collectors.FOLDERS:
+    for k in [k for k in SERVICES if base(k) in collectors.FOLDERS]:
         folder = s['services'][k].get('folder')
         s['services'][k]['folder'] = folder = folder if isinstance(folder, str) else ''
         collectors.use_folder(k, folder)
@@ -457,6 +475,8 @@ def load_cfg():
         plan = collectors.claude_plan_info()
         if plan in SERVICES['claude']['plans']:
             s['services']['claude']['plan'] = plan
+        for k in [k for k in SERVICES if is_account(k) and base(k) == 'claude']:
+            s['services'][k]['plan'] = collectors.claude_plan_info(k, s['services'][k]['plan'])
     except Exception:
         pass
     return s
@@ -587,15 +607,15 @@ def _remote_windows(key, raw):
     gap = (raw.get('logins') or {}).get(key)
     if gap:
         return {w: {'na': True, 'note': SIGN_IN} for w, _ in WINDOWS}, {'sign_in': gap}
-    if key == 'claude':
-        r = raw.get('claude_remote') or {}
+    if base(key) == 'claude':
+        r = raw.get(collectors.live_key(key)) or {}
         out = {w: r[w] for w, _ in WINDOWS if w in r}
         if 'month' not in out:       # the model limit only comes from the API
             out['month'] = {'na': True,
                             'note': 'no model limit' if r else 'no live data'}
         return out, r
-    if key == 'codex':
-        r = raw.get('codex_rl') or {}
+    if base(key) == 'codex':
+        r = raw.get(collectors.live_key(key)) or {}
         out = {}
         for w in ('h5', 'week'):
             if r.get(w):
@@ -1203,7 +1223,7 @@ class App:
             if not cfg.get('enabled'):
                 continue
             pcts = self._pcts(k)
-            name = {'antigravity': 'Google'}.get(k, SERVICES[k]['name'][:8])
+            name = {'antigravity': 'Google'}.get(k, SERVICES[k]['name'][:14 if is_account(k) else 8])
             if pcts:
                 worst = max(pcts)
                 parts.append(f"{name} {tr('{}% left', round(max(0, 100 - worst)))}" if self.S.get('show') == 'left'
@@ -1548,7 +1568,7 @@ class App:
             self._worded(lambda: out.config(text=tr('Sign out')))
         self._cards[key]['rows'] = {}
         for w, wlabel in WINDOWS:
-            wl = ROW_LABELS.get(key, {}).get(w, wlabel)
+            wl = ROW_LABELS.get(base(key), {}).get(w, wlabel)
             slot = tk.Frame(card, bg=C['card'])
             slot.pack(fill='x', expand=True)
             row = tk.Frame(slot, bg=C['card'])
@@ -1570,7 +1590,7 @@ class App:
                             fg=C['muted'], bg=C['card'], anchor='w')
             info.pack(fill='x', padx=(56,0))
             self._cards[key]['rows'][w] = dict(slot=slot, row=row, lab=lab, bar=bar, pct=pct, info=info)
-        if key in ('claude', 'codex'):                   # one line, on the card only while there are credits
+        if base(key) in ('claude', 'codex'):             # one line, on the card only while there are credits
             line = tk.Frame(card, bg=C['card'])
             lab = tk.Label(line, font=(self._F,9,'bold'), fg=C['muted'], bg=C['card'], width=7, anchor='w', bd=0, pady=0, padx=3)
             lab.pack(side='left')
@@ -1578,7 +1598,7 @@ class App:
             left = tk.Label(line, font=(self._F,9,'bold'), fg=C['accent'], bg=C['card'], anchor='w', bd=0, pady=0)
             left.pack(side='left', padx=(2,0))
             self._cards[key]['credit'] = line, left
-        if key == 'cursor' or key in cli_login.PROGRAMS:
+        if key == 'cursor' or base(key) in cli_login.PROGRAMS:
             self._cards[key]['ask'] = self._build_sign_in(card, key)
 
     def _build_sign_in(self, card, key):
@@ -1605,7 +1625,7 @@ class App:
             self._button_text(button, tr('Cancel' if state == 'waiting' else 'Sign in'))
 
         def update_cli():
-            name, state = cli_login.PROGRAMS[key][0], cli_login.state(key)
+            name, state = cli_login.PROGRAMS[base(key)][0], cli_login.state(key)
             if (self._meta.get(key) or {}).get('sign_in') == 'program':
                 words = (tr('{} is not installed', name), tr('ClaWus reads the limits through it. Install it, then sign in here.'),
                          tr('Install'))
@@ -1625,7 +1645,7 @@ class App:
     def _cli_sign_in(self, key):
         """The button on the card of a service that has its own program."""
         if (self._meta.get(key) or {}).get('sign_in') == 'program':
-            webbrowser.open(cli_login.PROGRAMS[key][2])
+            webbrowser.open(cli_login.PROGRAMS[base(key)][2])
         elif cli_login.state(key) == 'waiting':
             cli_login.cancel(key)
         else:
@@ -1878,6 +1898,11 @@ class App:
                     'needs agy' if k == 'antigravity' and found.get(k) == 'program' else notes[found.get(k)]),
                  lambda k=k: self._add_service(k) if is_own(k) or k in found or k == 'cursor' else self._open_config(k, adding=True))
                 for k in sorted(self._hidden(), key=lambda k: ('login', 'program').index(found[k]) if k in found else 2)]
+        for k in collectors.FOLDERS:
+            more = self._new_account(k)
+            if more and k in self._shown():
+                rows.append((tr('{}: another account', SERVICES[k]['name'].split(' /')[0]), '',
+                             lambda more=more: self._open_config(more, adding=True)))
         rows.append(('API', tr('Connect'), self._open_api))
         for text, note, command in rows:
             row = tk.Frame(win, bg=C['bg'], cursor='hand2')
@@ -1921,6 +1946,11 @@ class App:
     @staticmethod
     def _new_key():
         return next(f'own-{n}' for n in range(1, 99) if f'own-{n}' not in SERVICES)
+
+    @staticmethod
+    def _new_account(service):
+        """The key of one more account of this service; None when there are enough."""
+        return next((k for k in (f'{service}-{n}' for n in range(2, collectors.MAX_ACCOUNTS + 1)) if k not in SERVICES), None)
 
     def _add_service(self, key):
         before = self.S['services'][key]
@@ -2038,7 +2068,10 @@ class App:
         self._cfg_drafts = copy.deepcopy(self.S['services'])
         new = key not in SERVICES
         if adding:
-            self._cfg_drafts.setdefault(key, _default_service_cfg(key)).update(enabled=True, mode='manual')
+            draft = self._cfg_drafts.setdefault(key, _default_service_cfg(key))
+            draft.update(enabled=True, mode='auto' if is_account(key) else 'manual')
+            if is_account(key):                          # ~/.claude-2, beside the usual ~/.claude
+                draft['folder'] = str(collectors.HOME / (collectors.FOLDERS[base(key)][1] + key[len(base(key)):]))
 
         top = tk.Frame(dlg, bg=C['bg'])
         top.pack(fill='x', padx=16, pady=(14,8))
@@ -2046,7 +2079,9 @@ class App:
                  fg=C['accent'], bg=C['bg']).pack(side='left')
         self._cfg_svc = tk.StringVar(value=key)
         names = {s['name']: k for k, s in SERVICES.items()}
-        self._cfg_name = name = tk.StringVar(value='' if new else SERVICES[key]['name'])
+        self._cfg_name = name = tk.StringVar(
+            value=SERVICES[key]['name'] if not new else f"{SERVICES[base(key)]['name'].split(' /')[0]} {key.split('-')[1]}"
+            if is_account(key) else '')
         if new:
             field = self._entry(top, name, 24)
             field.master.pack(side='right')
@@ -2183,7 +2218,7 @@ class App:
         C = self._C
         key = self._cfg_svc.get()
         cfg = self._cfg_drafts[key]
-        s = SERVICES.get(key, OWN)
+        s = SERVICES.get(base(key), OWN)
         self._cfg_vars = {}
 
         en = tk.BooleanVar(value=cfg.get('enabled', True))
@@ -2207,6 +2242,13 @@ class App:
             pcb.pack(side='left')
             pcb.bind('<<ComboboxSelected>>', lambda e: self._change_mode())      # another plan can have other windows
         self._cfg_vars.update(en=en, mode=mode, plan=plan)
+        if key in SERVICES and (is_own(key) or is_account(key)):         # a name of the user's own can change
+            line = tk.Frame(page, bg=C['card'])
+            line.pack(fill='x', pady=(6,2))
+            tk.Label(line, text=tr('Name'), font=(self._F,9), fg=C['text'], bg=C['card']).pack(side='left')
+            name = self._cfg_vars['name'] = tk.StringVar(value=cfg['name'])
+            name.trace_add('write', lambda *_: cfg.update(name=name.get()))      # kept when the page is built again
+            self._entry(line, name, 24).master.pack(side='right')
 
         hint = (tr('Limits come from the provider.') if mode.get() == 'auto' else
                 (tr('ClaWus cannot read this service.') + ' ') * is_own(key) +
@@ -2216,13 +2258,13 @@ class App:
                  fg=C['muted'], bg=C['card'], wraplength=400, justify='left'
                  ).pack(anchor='w', pady=(4,6))
 
-        if key in collectors.FOLDERS and mode.get() == 'auto':
+        if base(key) in collectors.FOLDERS and mode.get() == 'auto':
             folder = cfg.get('folder') or ''
             line = tk.Frame(page, bg=C['card'])
             line.pack(fill='x', pady=(0,2))
             tk.Label(line, text=tr('Sign-in folder'), font=(self._F,9), fg=C['text'], bg=C['card']).pack(side='left')
             self._framed(line, tr('Choose…'), lambda: self._choose_folder(key))
-            if folder:
+            if folder and not is_account(key):
                 self._framed(line, tr('Usual folder'), lambda: self._set_folder(key, '')).master.pack_configure(padx=(0,6))
             shown = folder or str(collectors.login_folder(key)) if folder == self.S['services'].get(key, {}).get('folder', '') \
                 else folder or tr('Usual folder')
@@ -2234,6 +2276,15 @@ class App:
                                        'No sign-in in this folder yet. After saving, sign in on the card.'),
                          font=(self._F,8), fg=C['text' if found else 'accent'], bg=C['card'], wraplength=400,
                          justify='left').pack(anchor='w', pady=(0,4))
+
+        if is_account(key):
+            line = tk.Frame(page, bg=C['card'])
+            line.pack(fill='x', pady=(6,4))
+            tk.Label(line, text=tr('Each account has a folder of its own. To use this account in a terminal, set {} to that folder.',
+                                   collectors.FOLDERS[base(key)][0]), font=(self._F,8), fg=C['muted'], bg=C['card'],
+                     wraplength=290 if key in SERVICES else 400, justify='left').pack(side='left')
+            if key in SERVICES:
+                self._framed(line, tr('Remove'), lambda: self._remove_own(key))
 
         if key == 'cursor' and cursor_login.token():
             line = tk.Frame(page, bg=C['card'])
@@ -2295,22 +2346,25 @@ class App:
         new = key not in SERVICES
         before = self.S['services'].get(key) or dict(_default_service_cfg(key), enabled=False)
         cfg = copy.deepcopy(before)
-        if new:
-            cfg['name'] = name = ' '.join(self._cfg_name.get().split())
-            if not 0 < len(name) <= 20 or name.casefold() in (s['name'].casefold() for s in SERVICES.values()):
+        if new or 'name' in v:
+            cfg['name'] = name = ' '.join((self._cfg_name if new else v['name']).get().split())
+            if not 0 < len(name) <= 20 or name.casefold() in (s['name'].casefold() for k, s in SERVICES.items() if k != key):
                 messagebox.showwarning('ClaWus', tr('Give the service a name of its own, up to 20 characters.'),
                                        parent=self._cfg_dlg)
                 return
         cfg.update(enabled=bool(v['en'].get()), mode=v['mode'].get(), plan=v['plan'].get())
-        moved = key in collectors.FOLDERS and cfg.get('folder', '') != self._cfg_drafts[key].get('folder', '')
+        moved = base(key) in collectors.FOLDERS and cfg.get('folder', '') != self._cfg_drafts[key].get('folder', '')
         if moved:
             cfg['folder'] = self._cfg_drafts[key]['folder']
+            if collectors.folder_taken(key, cfg['folder']):
+                messagebox.showwarning('ClaWus', tr('Another account already uses this folder.'), parent=self._cfg_dlg)
+                return
         try:
             if 'manual' in v:
                 at = time.time()
                 for w, mv in v['manual'].items():
                     cfg['manual'][w] = office_dashboard.manual_entry(mv['pct'].get(), mv['reset'].get(), at)
-                for w in NO_WINDOW.get((key, cfg['plan']), ()):
+                for w in NO_WINDOW.get((base(key), cfg['plan']), ()):
                     cfg['manual'][w] = office_dashboard.manual_entry('', '', at)
         except ValueError as exc:
             messagebox.showwarning('ClaWus', tr(str(exc)), parent=self._cfg_dlg)
@@ -2323,22 +2377,28 @@ class App:
                 self.S['services'][key] = before
             messagebox.showerror('ClaWus', tr('Could not save your settings.'), parent=self._cfg_dlg)
             return
-        if new:
+        if new and is_account(key):
+            add_account(key, cfg['name'])
+            self.S['services'] = {k: self.S['services'][k] for k in SERVICES}
+        elif new:
             SERVICES[key] = dict(OWN, name=cfg['name'])
+        renamed = 'name' in v and cfg['name'] != SERVICES[key]['name']
+        if renamed:
+            SERVICES[key]['name'] = cfg['name']
         if moved:
             cli_login.cancel(key)                        # a sign-in still open belongs to the folder before
             collectors.use_folder(key, cfg['folder'])
             collectors.forget_account(key)
             getattr(self, '_remote', {}).pop(key, None)
-            if key == 'claude':
-                cfg['plan'] = collectors.claude_plan_info()
+            if base(key) == 'claude':
+                cfg['plan'] = collectors.claude_plan_info(key)
                 save_cfg(self.S)
         self._scan_generation += 1
         self._cfg_dlg.destroy()
         # Clear old measurements on a source switch. Do not retain disabled readings.
         if (cfg['mode'], cfg['enabled']) != (before['mode'], before['enabled']):
             getattr(self, '_remote', {}).pop(key, None)
-        if cfg['enabled'] != before['enabled']:
+        if cfg['enabled'] != before['enabled'] or renamed:
             self._relayout()
         else:
             self._sync_cards()
@@ -2347,15 +2407,22 @@ class App:
         self._rescan(force=True)
 
     def _remove_own(self, key):
-        """Forget a service that was added by hand."""
-        gone = self.S['services'].pop(key)
+        """Forget a service that was added by hand, or another account. The account's folder and sign-in stay."""
+        gone, icon = self.S['services'].pop(key), self.S['icon']
+        if icon == key:
+            self.S['icon'] = 'all'
         if save_cfg(self.S) is False:
             from tkinter import messagebox
-            self.S['services'][key] = gone
+            self.S['services'][key], self.S['icon'] = gone, icon
             messagebox.showerror('ClaWus', tr('Could not save your settings.'), parent=self._cfg_dlg)
             return
         self._cfg_dlg.destroy()
         SERVICES.pop(key, None)
+        self.S.get('told', {}).pop(key, None)
+        if is_account(key):
+            cli_login.cancel(key)
+            collectors.drop_account(key)
+        getattr(self, '_remote', {}).pop(key, None)
         self._scan_generation += 1
         self._relayout()
         self._recompute()
@@ -2364,7 +2431,7 @@ class App:
     def _sync_settings(self, key=None):
         """Apply a manual edit immediately, even while a scan is running."""
         packet = {'schema': office_bridge.SCHEMA, 'providers': {}}
-        if key and not is_own(key):
+        if key and not is_own(key) and not is_account(key):
             name = 'google' if key == 'antigravity' else key
             packet['providers'][name] = {'status': 'missing', 'windows': []}
         try:
@@ -3082,7 +3149,7 @@ class App:
     def _label(self, key, w, wlabel):
         if self.S['services'][key]['mode'] == 'manual':
             return tr(wlabel)
-        return tr(self._raw(key, w).get('label') or ROW_LABELS.get(key, {}).get(w, wlabel))
+        return tr(self._raw(key, w).get('label') or ROW_LABELS.get(base(key), {}).get(w, wlabel))
 
     def _windows(self, key):
         """The windows this service has. One that the provider does not report, or that the plan is
@@ -3098,7 +3165,7 @@ class App:
             elif (remote.get(w) or {}).get('pct') is not None:
                 keep = True
             else:
-                keep = w in offered and (key, w) != ('codex', 'month') and not (
+                keep = w in offered and (base(key), w) != ('codex', 'month') and not (
                     w in remote and d.get('na') and d.get('note') in (None, 'not reported'))
             if keep:
                 shown.append((w, label))

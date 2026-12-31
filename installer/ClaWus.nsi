@@ -1,5 +1,5 @@
 ; ClaWus setup. Build:
-;   makensis /INPUTCHARSET UTF8 /DVERSION=3.0.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
+;   makensis /INPUTCHARSET UTF8 /DVERSION=3.1.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
 ; For the current user only, so no administrator rights. An update keeps settings.json.
 Unicode true
 !include MUI2.nsh
@@ -161,6 +161,7 @@ Section Uninstall
   Delete "$INSTDIR\clawus-debug.log"
   Delete "$INSTDIR\clawus-fault.log"
   Delete "$INSTDIR\clawus-claude-snapshot.json"
+  Delete "$INSTDIR\clawus-claude-*-snapshot.json"
   Delete "$INSTDIR\clawus-tokens-damaged-*"
   Delete "$INSTDIR\clawus-api.json"
   Delete "$INSTDIR\clawus-api.tmp"

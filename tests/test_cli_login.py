@@ -1,5 +1,7 @@
 """Sign-in through a service's own program: when a card asks for it, and what the button starts."""
+import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -157,6 +159,110 @@ class Folder(unittest.TestCase):
         collectors.forget_account('claude')
         self.assertIsNone(collectors._remote_cache['data'])
         self.assertFalse(file.exists())
+
+
+class Accounts(unittest.TestCase):
+    """Two accounts of one service side by side."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(dir=widget.HERE))
+        (self.folder / '.credentials.json').write_text(json.dumps({'claudeAiOauth': {'accessToken': 'second'}}))
+        (self.folder / '.claude.json').write_text(json.dumps({'oauthAccount': {'organizationRateLimitTier': 'x_max_20x'}}))
+        for cache in (collectors._remote_cache, collectors._codex_cache):
+            self.addCleanup(cache.update, dict(cache))
+        self.addCleanup(self.tidy)
+        collectors.use_folder('claude-2', str(self.folder))
+
+    def tidy(self):
+        for key in list(collectors.ACCOUNTS):
+            collectors.drop_account(key)
+            widget.SERVICES.pop(key, None)
+        (widget.HERE / 'settings.json').unlink(missing_ok=True)
+
+    def ask(self, key, pct):
+        seen = []
+
+        def response(req, timeout):
+            seen.append(req.get_header('Authorization'))
+            return io.BytesIO(json.dumps({'five_hour': {'utilization': pct, 'resets_at': None}, 'seven_day': None, 'limits': []}).encode())
+        with patch.object(collectors, '_response', response):
+            return seen, collectors.claude_remote_usage(max_age=0, key=key)
+
+    def test_each_has_its_own_sign_in_numbers_and_file(self):
+        collectors._remote_cache.update(at=0.0, data=None, retry=0.0, loaded=True)
+        home = self.folder / 'first'
+        (home / '.claude').mkdir(parents=True)
+        (home / '.claude' / '.credentials.json').write_text(json.dumps({'claudeAiOauth': {'accessToken': 'first'}}))
+        with patch.object(collectors, 'HOME', home):
+            for key, token, pct in (('claude', 'first', 10), ('claude-2', 'second', 70)):
+                seen, got = self.ask(key, pct)
+                self.assertEqual((seen, got['h5']['pct']), (['Bearer ' + token], pct))
+        self.assertEqual(collectors._remote_cache['data']['h5']['pct'], 10)
+        files = [collectors._snapshot_path(k) for k in ('claude', 'claude-2')]
+        self.assertEqual([json.loads(f.read_text())['data']['h5']['pct'] for f in files], [10, 70])
+        collectors.drop_account('claude-2')
+        self.assertEqual([f.exists() for f in files], [True, False])
+        self.assertTrue((self.folder / '.credentials.json').exists())        # the sign-in itself stays
+        files[0].unlink()
+
+    def test_the_scan_keeps_them_apart(self):
+        read = lambda max_age=120, key='claude': {'h5': {'pct': 70 if key == 'claude-2' else 10, 'reset': None}}
+        with patch.object(collectors, 'claude_remote_usage', read), patch.object(collectors, 'login_gap', return_value=None):
+            raw = collectors.collect_all({**{k: k == 'claude' for k in widget.SERVICES}, 'claude-2': True})
+        self.assertEqual(raw['claude-2_remote']['plan'], 'Max 20x')
+        self.assertNotIn('plan', raw['claude_remote'])
+        self.assertEqual([widget._remote_windows(k, raw)[0]['h5']['pct'] for k in ('claude', 'claude-2')], [10, 70])
+        self.assertTrue(collectors.answered('claude-2', raw))
+        self.assertFalse(collectors.answered('codex-2', raw))
+        self.assertEqual(collectors.live_key('codex-2'), 'codex-2_rl')
+
+    def test_a_program_gets_the_folder_of_its_account(self):
+        self.assertIsNone(collectors.account_environment('claude'))
+        self.assertEqual(collectors.account_environment('claude-2')['CLAUDE_CONFIG_DIR'], str(self.folder))
+        self.assertNotIn('CLAUDE_CONFIG_DIR', os.environ)
+        new, calls = self.folder / 'new', []
+        collectors.use_folder('codex-2', str(new))
+        with patch.object(collectors, 'program', return_value='codex.exe'), patch.object(
+                cli_login.subprocess, 'Popen', side_effect=lambda command, **k: calls.append((command, k['env']['CODEX_HOME'])) or
+                type('P', (), {'wait': lambda self: 0})()):
+            done = threading.Event()
+            cli_login.start('codex-2', done.set)
+            self.assertTrue(done.wait(20))
+        self.assertEqual(calls, [(['codex.exe', 'login'], str(new))])
+        self.assertTrue(new.is_dir())
+
+    def test_no_folder_is_read_twice(self):
+        self.assertTrue(collectors.folder_taken('claude-3', str(self.folder)))
+        self.assertTrue(collectors.folder_taken('claude', str(self.folder)))
+        self.assertFalse(collectors.folder_taken('claude-2', str(self.folder)))      # its own
+        self.assertFalse(collectors.folder_taken('codex-2', str(self.folder)))       # another service
+        self.assertTrue(collectors.folder_taken('claude-3', str(collectors.HOME / '.claude')))
+
+    def test_tokens_are_counted_in_every_folder_once(self):
+        import token_usage
+        want = ('claude', self.folder / 'projects')
+        self.assertEqual(token_usage._folders().count(want), 1)
+        env = token_usage.share_accounts()
+        with patch.dict(os.environ, env), patch.dict(collectors.ACCOUNTS, clear=True):         # in the counting process
+            self.assertEqual(token_usage._folders().count(want), 1)
+        with patch.dict(collectors.ACCOUNTS, {'claude-3': str(self.folder)}):
+            self.assertEqual(token_usage._folders().count(want), 1)
+
+    def test_settings_bring_the_accounts_back(self):
+        def load(**changed):
+            data = {'schema': widget.SCHEMA, 'computer': widget.this_computer(), 'icon': 'claude-2', 'services': {
+                'claude-2': {'name': 'Work', 'folder': str(self.folder), 'enabled': True},
+                'claude-3': {'name': 'No folder'}}, **changed}
+            (widget.HERE / 'settings.json').write_text(json.dumps(data))
+            return widget.load_cfg()
+        s = load()
+        self.assertEqual(list(widget.SERVICES)[:3], ['claude', 'claude-2', 'codex'])
+        self.assertEqual((widget.SERVICES['claude-2']['name'], s['icon'], s['services']['claude-2']['plan']), ('Work', 'claude-2', 'Max 20x'))
+        self.assertNotIn('claude-3', s['services'])
+        self.assertEqual(collectors.ACCOUNTS, {'claude-2': str(self.folder)})
+        s = load(computer='another')
+        self.assertNotIn('claude-2', s['services'])
+        self.assertEqual((collectors.ACCOUNTS, s['icon']), ({}, 'all'))
 
 
 class SignIn(unittest.TestCase):

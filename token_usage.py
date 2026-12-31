@@ -140,6 +140,18 @@ def _bases():
             'copilot': Path(os.environ.get('COPILOT_HOME') or home / '.copilot') / 'session-state'}
 
 
+def _folders():
+    """(service, folder with its logs) of every account. The counting process is told the additional ones by share_accounts()."""
+    bases = _bases()
+    more = collectors.ACCOUNTS or json.loads(os.environ.get('CLAWUS_ACCOUNTS') or '{}')
+    return list(dict.fromkeys([*bases.items(), *((collectors.base(key), Path(folder) / bases[collectors.base(key)].name)
+                                                 for key, folder in dict(more).items())]))
+
+
+def share_accounts():
+    return {**os.environ, 'CLAWUS_ACCOUNTS': json.dumps(collectors.ACCOUNTS)}
+
+
 def _ledgers():
     """Where Pixel AI Orchestra keeps its calls, under its name of today and the one before."""
     base = Path(os.environ.get('APPDATA') or collectors.HOME / 'AppData' / 'Roaming')
@@ -164,7 +176,7 @@ def _hermes_files():
 def _codex_models():
     """{file id: model} from Codex's own list of its sessions. It outlives a log that was deleted."""
     found = {}
-    lists = _bases()['codex'].parent.glob('state_*.sqlite')
+    lists = [path for service, base in _folders() if service == 'codex' for path in base.parent.glob('state_*.sqlite')]
     for path in sorted(lists, key=lambda p: int(re.sub(r'\D', '', p.stem) or 0)):         # the newest version last: it wins
         try:
             db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
@@ -191,7 +203,7 @@ def _vibe_model(summary):
 def _files(since):
     """(service, path, size, changed) of every log touched since then, the newest first."""
     found = []
-    for service, base in _bases().items():
+    for service, base in _folders():
         for path in base.rglob('listing-summary.json' if service == 'mistral' else '*.jsonl'):
             try:
                 st = path.stat()
@@ -236,7 +248,7 @@ class Store:
             path = Path(self.path or db_path())
             self._look(path)                            # the last result, until there is a newer one
             self.progress = 0
-            proc = subprocess.Popen(command(path), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            proc = subprocess.Popen(command(path), env=share_accounts(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
                                     | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0))
             while True:

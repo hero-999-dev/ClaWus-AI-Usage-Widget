@@ -35,11 +35,13 @@ def start(key, done=lambda: None):
         if key in _running:
             return
         _failed.discard(key)
-        binary = collectors.program(key)
+        binary, env = collectors.program(key), collectors.account_environment(key)
         try:
             if not binary:
                 raise FileNotFoundError(key)
-            proc = subprocess.Popen([binary, *PROGRAMS[key][1]], cwd=str(Path.home()),
+            if env:                                      # a new account's folder
+                collectors.login_folder(key).mkdir(parents=True, exist_ok=True)
+            proc = subprocess.Popen([binary, *PROGRAMS[collectors.base(key)][1]], cwd=str(Path.home()), env=env,
                                     creationflags=getattr(subprocess, 'CREATE_NEW_CONSOLE', 0))
         except OSError as exc:
             collectors._dbg(f'{key} sign-in: {type(exc).__name__}')
