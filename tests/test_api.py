@@ -1,4 +1,5 @@
 """The API costs, with made-up answers and a made-up key ring, and the databases of OpenCode and Hermes."""
+import base64
 import io
 import json
 import os
@@ -189,6 +190,7 @@ class Kept(Asked):
         self.assertNotIn(KEY, kept)
         self.assertEqual(api_usage.unseal('openrouter', kept), KEY)
         self.assertTrue(self.store.kept('openrouter'))
+        self.assertNotIn(KEY, json.dumps(self.store.data))
         self.assertNotIn(KEY, self.store.path.read_text())
         self.assertEqual(api_usage.Store(self.store.path).data, self.store.data)
         self.store.budget('openrouter', 40.0)
@@ -344,6 +346,37 @@ class Agents(Home):
         self.assertEqual(self.today('hermes'), ((18, 100, 12), {'m-1': 24, 'm-2': 2, 'm-3': 4}))
 
 
+class Locked(Asked):
+    ROW = {'claude': {'days': {'2026-12-30': {'cost': 4}}, 'names': {'u1': 'Ada Example'}, 'budget': 150}}
+
+    def test_the_costs_and_names_are_encrypted_in_the_file(self):
+        self.store.data = json.loads(json.dumps(self.ROW))
+        self.store._save()
+        text = self.store.path.read_text(encoding='utf-8')
+        self.assertEqual(list(json.loads(text)), ['locked'])
+        for word in ('Ada', 'claude', 'budget', '2026'):
+            self.assertNotIn(word, text)
+            self.assertNotIn(word.encode(), base64.b64decode(json.loads(text)['locked']))
+        self.assertEqual(api_usage.Store(self.store.path).data, self.ROW)
+
+    def test_a_plain_file_of_an_older_version_is_read_and_encrypted_at_once(self):
+        self.store.path.write_text(json.dumps(self.ROW), encoding='utf-8')
+        self.assertEqual(api_usage.Store(self.store.path).data, self.ROW)
+        self.assertNotIn('Ada', self.store.path.read_text(encoding='utf-8'))
+        self.assertEqual(api_usage.Store(self.store.path).data, self.ROW)
+        self.assertEqual([p.name for p in self.home.glob('clawus-api*')], ['clawus-api.json'])
+
+    def test_a_file_that_cannot_be_opened_gives_nothing_and_a_failed_encryption_writes_nothing(self):
+        for text in ('{"locked": "bm90IGl0"}', '{"locked": 5}', '[]', '5', 'null', '{'):
+            self.store.path.write_text(text, encoding='utf-8')
+            self.assertEqual(api_usage.Store(self.store.path).data, {}, text)
+        self.store.path.unlink(missing_ok=True)
+        self.store.data = self.ROW
+        with patch.object(api_usage, '_crypt', side_effect=ValueError('CryptProtectData')):
+            self.store._save()
+        self.assertEqual(list(self.home.glob('clawus-api*')), [])
+
+
 class Organizations(Asked):
     @staticmethod
     def _listed(**names):
@@ -460,7 +493,7 @@ class Organizations(Asked):
         self.store.older('claude', other)
         self.wait('claude')
         self.assertEqual((self.store.missed, self.store.failed), ({('claude', other): 'denied'}, {}))
-        self.assertNotIn(KEY, self.store.path.read_text(encoding='utf-8') if hasattr(self.store, 'path') else '')
+        self.assertNotIn(KEY, json.dumps(self.store.data))
 
     def test_the_limit_is_not_that_of_a_past_month(self):
         row = {'days': {'2026-11-03': {'cost': 5, 'tokens': [0, 0, 0], 'models': {}}}, 'months': {'2026-10': 8}, 'limit': 50, 'used': 3}

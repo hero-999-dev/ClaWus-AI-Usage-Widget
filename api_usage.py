@@ -4,7 +4,7 @@ Apart from the tokens in token_usage: those are counted from logs on this comput
 The key is kept in the Windows Credential Manager, encrypted for this Windows user and only on this computer,
 never in a file, a log or an error text. Every request is a GET that only reads. What is kept (clawus-api.json beside the program): costs, token counts and model
 names per day, who spent it (with the names of workspaces, keys and members, where the provider tells them), the balance,
-the limit and the user's own budget. Days are the provider's, in UTC.
+the limit and the user's own budget; the file is encrypted for this Windows user too. Days are the provider's, in UTC.
 """
 import base64
 import ctypes
@@ -385,7 +385,7 @@ class _Blob(ctypes.Structure):
 
 
 def _crypt(call, data, name):
-    """Windows' own encryption (DPAPI): only this user on this computer can undo it, and only for the same provider."""
+    """Windows' own encryption (DPAPI): only this user on this computer can undo it, and only for the same name."""
     def blob(raw):
         kept = ctypes.create_string_buffer(raw, len(raw))
         return _Blob(len(raw), ctypes.cast(kept, ctypes.c_void_p)), kept
@@ -419,16 +419,22 @@ class Store:
         self._lock = threading.RLock()
         try:
             found = json.loads(self.path.read_text(encoding='utf-8'))
+            plain = 'locked' not in found                # as 2.23.0 and older versions wrote it
+            if not plain:
+                found = json.loads(unseal(self.path.name, found['locked']))
             self.data = {k: v for k, v in found.items() if (k in NAMES or k in PROVIDERS) and isinstance(v, dict) and isinstance(v.get('days'), dict)}
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, TypeError):
             self.data = {}
+        else:
+            if plain:
+                self._save()
 
     def _save(self):
         part = self.path.with_suffix('.tmp')
         try:
-            part.write_text(json.dumps(self.data), encoding='utf-8')
+            part.write_text(json.dumps({'locked': seal(self.path.name, json.dumps(self.data))}), encoding='utf-8')
             os.replace(part, self.path)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:             # never saved in plain text instead
             collectors._dbg(f'api: not saved: {type(exc).__name__}')
         self.version += 1
 

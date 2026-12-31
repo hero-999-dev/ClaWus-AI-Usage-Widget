@@ -2,6 +2,7 @@ Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop sho
 
 - The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity, Copilot CLI) and shows a card for each. **Add** brings in the others, by hand if need be.
 - Cursor: newer versions of Cursor lock their own sign-in. The card then says **Sign in required**, and one click opens Cursor's page in your browser. You can also enter the numbers by hand.
+- Changed in 3.0.0: the costs of connected APIs, with the names of members and keys, are encrypted for your Windows user in the file on your computer. A file of an older version is encrypted at the first start.
 - New in 2.23.0: the page with the API costs shows who spent them: by model, workspace or project, key or person. Claude and OpenAI tell this for an organization. The names stay on your computer.
 - New in 2.23.0: choose an earlier month on that page.
 - New in 2.23.0: connect keys of several organizations of the same provider with **+**, each with its own name, budget and card.
