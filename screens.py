@@ -166,6 +166,13 @@ def _design(w):
     return opts, font, manager, place, gaps
 
 
+def design(w):
+    """`_design`, noted down at the first call: that one comes before anything changes the widget's sizes."""
+    if '_design' not in w.__dict__:
+        w._design = _design(w)
+    return w._design
+
+
 BOX = 24                    # the height of every button, drop-down and entry field
 
 
@@ -196,12 +203,9 @@ def scale_tree(top, scale, images=None):
         stack.extend(w.winfo_children())
         if '_box' in w.__dict__:
             boxes.append(w)
-        design = w.__dict__.get('_design')
-        if design is None:
-            if scale == 1:                   # built at 100% and shown at 100%
-                continue
-            design = w._design = _design(w)
-        opts, font, manager, place, gaps = design
+        if scale == 1 and '_design' not in w.__dict__:       # built at 100% and shown at 100%
+            continue
+        opts, font, manager, place, gaps = design(w)
         change = {opt: px(value, scale) for opt, value in opts.items()}
         if len(font) > 1 and _number(font[1]) > 0:
             change['font'] = (font[0], font_size(_number(font[1]), scale), *font[2:])

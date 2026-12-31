@@ -20,6 +20,7 @@ import language
 import model_list
 import office_bridge as bridge
 import token_chart
+import prices
 import token_usage
 import widget
 
@@ -54,7 +55,7 @@ class Home(unittest.TestCase):
         self.home = Path(folder.name)
         for what in (patch.object(collectors, 'HOME', self.home),
                      patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': '', 'CODEX_HOME': '', 'APPDATA': '', 'LOCALAPPDATA': '',
-                                               'HERMES_HOME': '', 'HERMES_DATA_DIR_SUFFIX': '', 'XDG_DATA_HOME': '', 'OPENCODE_DB': ''})):
+                                               'HERMES_HOME': '', 'HERMES_DATA_DIR_SUFFIX': '', 'XDG_DATA_HOME': '', 'OPENCODE_DB': '', 'COPILOT_HOME': ''})):
             what.start()
             self.addCleanup(what.stop)
 
@@ -94,6 +95,45 @@ class Counts(Home):
         with patch.object(token_usage, '_CHUNK', 50):
             self.put(self.LOG, 'x' * 900 + '\n' + claude('m1', 1, 1) + '{"usage": broken\n' + claude('m2', 2, 2))
             self.assertEqual(self.today(), (23, 0, 3))
+
+    def test_a_long_log_read_in_parts_and_saved_between_them_counts_once(self):
+        self.put(self.LOG, ''.join(claude(f'm{n}', 1, 1) for n in range(40)))
+        with patch.object(token_usage, '_CHUNK', 700), patch.object(token_usage, '_COMMIT_EVERY', 0):
+            self.assertEqual(self.today(), (440, 0, 40))
+
+    def test_dollars_at_the_api_prices(self):
+        million = 1_000_000
+        usage = {'input_tokens': 0, 'cache_creation_input_tokens': million, 'cache_read_input_tokens': 0, 'output_tokens': 0,
+                 'cache_creation': {'ephemeral_5m_input_tokens': million, 'ephemeral_1h_input_tokens': 0}}
+        def line(key, model, **more):
+            return json.dumps({'type': 'assistant', 'timestamp': stamp(), 'message':
+                               {'id': key, 'model': model, 'usage': {**usage, **more}}}) + '\n'
+        hour = {'ephemeral_5m_input_tokens': 0, 'ephemeral_1h_input_tokens': million}
+        self.put(self.LOG, line('m1', 'claude-opus-5-5') + line('m2', 'claude-opus-5-5', cache_creation=hour)
+                 + line('m3', 'claude-nobody-1'))
+        self.today()
+        costs = self.store.costs[TODAY]['claude']
+        self.assertEqual(list(costs), ['claude-opus-5-5'])                 # no price: not in it, never $0
+        want = prices.cost('claude-opus-5-5', 2 * million, million, million, 0, 0)
+        self.assertAlmostEqual(costs['claude-opus-5-5'], want)
+        self.assertNotAlmostEqual(prices.cost('claude-opus-5-5', million, million, 0, 0, 0), want / 2)     # an hour costs more
+        money, bare = token_chart.spent(self.store.days, self.store.models, self.store.costs, [date.fromisoformat(TODAY)], 'claude')
+        self.assertAlmostEqual(money, want)
+        self.assertEqual(bare, million)
+
+    def test_prices_know_a_model_under_its_other_names(self):
+        for name in ('claude-opus-5-5-high', 'claude-opus-5-5', 'zai-glm-5-3', 'glm-5.3', 'mistral-large-4-0'):
+            self.assertIsNotNone(prices.cost(name, 1000, 0, 0, 0, 10), name)
+        for name in (None, '', 'gpt', 'claude-nobody-1'):
+            self.assertIsNone(prices.cost(name, 1000, 0, 0, 0, 10), name)
+
+    def test_a_resumed_copilot_session_counts_its_last_total(self):
+        def ended(given, out):
+            return json.dumps({'type': 'session.shutdown', 'timestamp': stamp(), 'data': {
+                'sessionStartTime': int(NOW.timestamp() * 1000), 'modelMetrics': {'gpt-5.5': {'usage': {
+                    'inputTokens': given, 'cacheReadTokens': 30, 'cacheWriteTokens': 0, 'outputTokens': out}}}}}) + '\n'
+        self.put('.copilot/session-state/s1/events.jsonl', ended(100, 5) + ended(180, 9))
+        self.assertEqual(self.today('copilot'), (150, 30, 9))
 
     def test_a_shortened_log_is_read_again_without_counting_twice(self):
         self.put(self.LOG, claude('m1', 1, 1) + claude('m2', 1, 1))
@@ -336,7 +376,7 @@ class Counts(Home):
         for wrong in (None, [], {**good, 'days': []}, {**good, 'since': 'x'}, {**good, 'at': now + 10**7}, {**good, 'at': 5}):
             self.assertIsNone(bridge.token_days(wrong, now))
         everyone = {k: [1, 2, 3] for k in bridge.SOURCES}            # these two are counted from Orchestra's own calls
-        self.assertEqual(set(bridge.token_days({**good, 'before': everyone}, now, ('claude', 'codex', 'mistral'))['before']),
+        self.assertEqual(set(bridge.token_days({**good, 'before': everyone}, now, ('claude', 'codex', 'mistral', 'copilot'))['before']),
                          {'cursor', 'google'})
         full = {**good, 'since': '2025-01-01', 'days': {(date(2025, 1, 1) + timedelta(days=n)).isoformat():
                 {k: [10**9 + 7] * 3 for k in bridge.SOURCES} for n in range(500)}}
@@ -539,8 +579,8 @@ class Chart(unittest.TestCase):
                     seen = [eye._seen(c, kind) for c in inks]
                     for x, y in itertools.combinations(range(len(inks)), 2):
                         gap = sum((p - q) ** 2 for p, q in zip(seen[x], seen[y])) ** .5
-                        # seven colours are too many for a weak eye: the last two may come a little closer
-                        self.assertGreaterEqual(gap, least if y < 5 else {'Grayscale': 4.5}.get(cf, 13 if cf in weak else least), (theme, cf, kind, inks[x], inks[y]))
+                        # eight colours are too many for a weak eye: the last three may come a little closer
+                        self.assertGreaterEqual(gap, least if y < 5 else {'Grayscale': 4.4}.get(cf, 12.5 if cf in weak else 13 if y == 7 and least == 16 else least), (theme, cf, kind, inks[x], inks[y]))
 
     def test_every_filter_shows_in_the_chart(self):
         for theme in widget.THEMES:
@@ -553,7 +593,7 @@ class Chart(unittest.TestCase):
     def test_parts_of_a_bar(self):
         days = {'2026-01-02': {'codex': (10, 20, 30), 'claude': (1, 2, 3)}}
         dates = [date(2026, 1, 1), date(2026, 1, 2)]
-        self.assertEqual(token_chart.parts(days, dates, 'all'), [(0,) * 7, (4, 40, 0, 0, 0, 0, 0)])
+        self.assertEqual(token_chart.parts(days, dates, 'all'), [(0,) * 8, (4, 40, 0, 0, 0, 0, 0, 0)])
         self.assertEqual(token_chart.parts(days, dates, 'codex'), [(0, 0), (10, 30)])
 
     def test_totals(self):

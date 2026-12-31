@@ -1,20 +1,23 @@
 """How many tokens the AI tools on this computer used per day, counted from their own local logs.
 
-Claude Code, Codex and Mistral Vibe write the counts of every answer into their logs, OpenCode and Hermes
+Claude Code, Codex, Mistral Vibe and Copilot write their counts into their logs, OpenCode and Hermes
 into a database of their own. Those logs can
 take gigabytes, so each file is read once and later only from where the last reading stopped. The
 counts stay when a tool deletes its old logs. Antigravity and Cursor keep no counts themselves, and
 Pixel AI Orchestra runs Claude Code and Codex without a session log: those counts come from Orchestra's
 records of the calls it made. Orchestra in turn gets the totals of every service (share). What is
-kept (clawus-tokens.db beside the program): a hash per answer, its time, three numbers and the name of
-the model. No text, no project names, no paths. Nothing is estimated: a tool without counts in its logs is left out. A damaged
+kept (clawus-tokens.db beside the program): a hash per answer, its time, its counts and the name of
+the model. No text, no project names, no paths. No count is estimated: a tool without counts in its logs is left out.
+Only the dollars are an estimate: what the counts would cost at the API prices of prices.py. A damaged
 file is not thrown away, it may hold counts whose logs are gone: the newest one stays as
 clawus-tokens-damaged-<date>.db.
 
 The counting runs in a process of its own ("--count-tokens"): inside ClaWus it made every click wait.
 """
+import collections
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -23,22 +26,25 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta, timezone
 from pathlib import Path
 
 import collectors
 import office_bridge
+import prices
 
-SERVICES = ('claude', 'codex', 'mistral', 'antigravity', 'cursor', 'opencode', 'hermes')
+SERVICES = ('claude', 'codex', 'mistral', 'antigravity', 'cursor', 'opencode', 'hermes', 'copilot')
 # Orchestra's name for a service: ours. Mistral is not read there: Vibe logs Orchestra's calls like any other,
 # so they would count twice. The others leave no log of them.
 ORCHESTRA = {'google': 'antigravity', 'cursor': 'cursor', 'claude': 'claude', 'codex': 'codex'}
 SHARE_DAYS = 370                    # days that Orchestra gets one by one; the older ones as one sum
 COUNT_EVERY = 600                   # seconds between counts for Orchestra
 SINCE = 1_672_531_200               # 2023: none of the tools is older, an earlier time is a wrong clock
-_FORMAT = 2                         # 0 kept only the last 32 days, 1 no models
+_FORMAT = 3                         # 0 kept only the last 32 days, 1 no models, 2 not what was written to the cache
 _COMMIT_EVERY = 1.0
 _CHUNK = 4_000_000
+_AHEAD = 6                          # logs opened at the same time: a virus scanner makes each one wait
 
 
 def db_path():
@@ -70,9 +76,12 @@ def _claude(d, _file):
     if d.get('type') != 'assistant' or not isinstance(use, dict) or not msg.get('id'):
         return None
     # input that is written to the cache is still input; only what is read back from it is apart
+    written, kept = _count(use.get('cache_creation_input_tokens')), use.get('cache_creation')
+    long = min(written, _count(kept.get('ephemeral_1h_input_tokens'))) if isinstance(kept, dict) else 0
     return ('claude:' + str(msg['id']), collectors._parse_ts(d.get('timestamp')),
-            _count(use.get('input_tokens')) + _count(use.get('cache_creation_input_tokens')),
-            _count(use.get('cache_read_input_tokens')), _count(use.get('output_tokens')), _model(msg.get('model')))
+            _count(use.get('input_tokens')) + written,
+            _count(use.get('cache_read_input_tokens')), _count(use.get('output_tokens')), _model(msg.get('model')),
+            written - long, long)
 
 
 def _openai(use):
@@ -92,7 +101,7 @@ def _codex(d, file):
         if isinstance(pl.get('usage'), dict) and pl.get('response_id'):
             file['records'] = True
             return ('codex:' + str(pl['response_id']), ts, *_openai(pl['usage']),
-                    _model(pl.get('model')) or file['model'])
+                    _model(pl.get('model')) or file['model'], _count(pl['usage'].get('cache_write_input_tokens')))
     elif pl.get('type') == 'token_count' and not file['records']:      # Codex versions without the records
         info = pl.get('info')
         last, total = (info.get(k) for k in ('last_token_usage', 'total_token_usage')) if isinstance(info, dict) else (0, 0)
@@ -101,15 +110,34 @@ def _codex(d, file):
     return None
 
 
+def _copilot(d, file):
+    """One total per session and model, written when the session ends. A resumed session goes on with the same
+    totals, so the highest counts; like Vibe's they are on the day the session began."""
+    about = d.get('data')
+    if d.get('type') != 'session.shutdown' or not isinstance(about, dict) or not isinstance(about.get('modelMetrics'), dict):
+        return None
+    began = _count(about.get('sessionStartTime'))
+    at, out = began / 1000 if began else collectors._parse_ts(d.get('timestamp')), []
+    for name, found in about['modelMetrics'].items():
+        use = found.get('usage') if isinstance(found, dict) else None
+        if isinstance(use, dict):
+            out.append((f"copilot:{file['id']}:{name}", at, *_openai(dict(
+                input_tokens=use.get('inputTokens'), cached_input_tokens=use.get('cacheReadTokens'),
+                output_tokens=use.get('outputTokens'))), _model(name), _count(use.get('cacheWriteTokens'))))
+    return out
+
+
 # {service: (what a line worth reading holds, its reader)}
-LOGS = {'claude': (re.compile(b'"usage"'), _claude), 'codex': (re.compile(b'"t(?:oken_|urn_context")'), _codex)}
+LOGS = {'claude': (re.compile(b'"usage"'), _claude), 'codex': (re.compile(b'"t(?:oken_|urn_context")'), _codex),
+        'copilot': (re.compile(b'"modelMetrics"'), _copilot)}
 
 
 def _bases():
     home = collectors.HOME
     return {'claude': Path(os.environ.get('CLAUDE_CONFIG_DIR') or home / '.claude') / 'projects',
             'codex': Path(os.environ.get('CODEX_HOME') or home / '.codex') / 'sessions',
-            'mistral': home / '.vibe' / 'logs'}
+            'mistral': home / '.vibe' / 'logs',
+            'copilot': Path(os.environ.get('COPILOT_HOME') or home / '.copilot') / 'session-state'}
 
 
 def _ledgers():
@@ -189,6 +217,7 @@ class Store:
         self.days = {}              # {'2026-12-25': {'claude': (input, cache, output)}}
         self.hours = {}             # the same per hour, {'2026-12-25T14:00:00': ...}
         self.models = {}            # {'2026-12-25': {'claude': {model: input + output}}}, only the answers whose log names it
+        self.costs = {}             # the same in dollars at the API prices, only the models with a price
         self.version = 0            # goes up with every new result
         self.progress = None        # 0..1 while counting
         self.failed = False
@@ -241,9 +270,9 @@ class Store:
                 self.progress = found[1]
                 days, hours = ({at: {k: tuple(v) for k, v in rows.items()} for at, rows in json.loads(text or '{}').items()}
                                for text in (*found[2:4], '')[:2])
-                models = json.loads(found[4] or '{}') if len(found) > 4 else {}
-                if (days, hours, models) != (self.days, self.hours, self.models):
-                    self.days, self.hours, self.models = days, hours, models
+                models, costs = (json.loads(text or '{}') for text in (*found[4:6], '', '')[:2])
+                if (days, hours, models, costs) != (self.days, self.hours, self.models, self.costs):
+                    self.days, self.hours, self.models, self.costs = days, hours, models, costs
                     self.version += 1
         except (sqlite3.Error, ValueError):             # being written, new or damaged: work() sees to it
             pass
@@ -322,7 +351,7 @@ def work(path, parent=None):
 class Counter:
     def __init__(self, path):
         self.path = path
-        self.days, self.hours, self.models = {}, {}, {}
+        self.days, self.hours, self.models, self.costs = {}, {}, {}, {}
         self.progress = 0
 
     def read(self):
@@ -334,12 +363,14 @@ class Counter:
                 'CREATE TABLE IF NOT EXISTS answers(id INTEGER PRIMARY KEY, at INTEGER, service TEXT, input INTEGER,'
                 ' cache INTEGER, output INTEGER, file INTEGER);'
                 'CREATE TABLE IF NOT EXISTS names(id INTEGER PRIMARY KEY, model TEXT);'     # apart: older versions still count
+                'CREATE TABLE IF NOT EXISTS writes(id INTEGER PRIMARY KEY, short INTEGER, long INTEGER);'      # to the cache, part of input
                 'CREATE TABLE IF NOT EXISTS result(id INTEGER PRIMARY KEY, progress REAL, days TEXT, hours TEXT);')
             if db.execute('PRAGMA user_version').fetchone()[0] != _FORMAT:
                 db.execute('DELETE FROM files')          # read every log once more for its older answers
                 db.execute(f'PRAGMA user_version={_FORMAT}')
             for table, column, kind in (('files', 'tail', 'INTEGER'), ('files', 'model', 'TEXT'),
-                                        ('result', 'hours', 'TEXT'), ('result', 'models', 'TEXT')):
+                                        ('result', 'hours', 'TEXT'), ('result', 'models', 'TEXT'),
+                                        ('result', 'costs', 'TEXT')):
                 if column not in [c[1] for c in db.execute(f'PRAGMA table_info({table})')]:
                     db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
             # the names Vibe's settings give to a model; without the table every session is read once more for them
@@ -360,17 +391,20 @@ class Counter:
                     todo.append((service, path, size, changed, old))
             total = sum(max(1, size - (old[0] if old and size >= old[0] else 0)) for _s, _p, size, _c, old in todo) or 1
             done, shown = 0, time.monotonic()
-            for service, path, size, changed, old in todo:
+            for (service, path, size, changed, old), opened in self._ahead(todo):
                 start = old[0] if old and size >= old[0] else 0
-                if start and service != 'mistral' and old[3] is not None and old[3] != self._tail(path, start):
+                file = opened.result()               # None: gone, locked, or a session of Vibe
+                if start and file and old[3] is not None and old[3] != self._tail(file, start):
                     start = 0                        # another log under the same name
-                state = dict(id=_hash(str(path)), path=None if service == 'mistral' else path, records=bool(old and old[2] and start),
+                state = dict(id=_hash(str(path)), file=file, records=bool(old and old[2] and start),
                              model=old[4] if old and start else None)
                 try:
                     if service == 'mistral':
                         end = self._session(db, path, size, since)
+                    elif not file:
+                        raise OSError
                     else:
-                        for end in self._lines(db, service, path, start, state, since):
+                        for end in self._lines(db, service, file, start, state, since):
                             self.progress = min(1, (done + end - start) / total)
                             if time.monotonic() - shown > _COMMIT_EVERY:
                                 self._save(db, state, end, 0)
@@ -380,6 +414,8 @@ class Counter:
                     end = start                      # gone or locked meanwhile: next time
                     changed = 0
                 self._save(db, state, end, changed)
+                if file:
+                    file.close()
                 done += max(1, size - start)
                 self.progress = min(1, done / total)
             listed = functools.cache(_codex_models)      # read only if an answer has no name
@@ -391,6 +427,27 @@ class Counter:
             db.close()
 
     @staticmethod
+    def _ahead(todo):
+        """(log, its open file) one after the other, with the next few being opened meanwhile."""
+        def start(item):
+            try:
+                return None if item[0] == 'mistral' else open(item[1], 'rb')
+            except OSError:
+                return None
+        waiting, items = collections.deque(), iter(todo)
+        with ThreadPoolExecutor(_AHEAD) as pool:
+            try:
+                while True:
+                    waiting.extend((item, pool.submit(start, item)) for item in itertools.islice(items, 2 * _AHEAD - len(waiting)))
+                    if not waiting:
+                        return
+                    yield waiting.popleft()
+            finally:                                 # stopped halfway: nothing stays open
+                for _item, opened in waiting:
+                    if opened.result():
+                        opened.result().close()
+
+    @staticmethod
     def _name(db, service, find):
         """Give the answers without a model the one find(file id) knows for their log. A name from the log itself stays."""
         for file, in db.execute('SELECT DISTINCT file FROM answers WHERE service=? AND id NOT IN (SELECT id FROM names)', (service,)).fetchall():
@@ -399,28 +456,32 @@ class Counter:
                 db.execute('INSERT OR IGNORE INTO names SELECT id, ? FROM answers WHERE service=? AND file=?', (model, service, file))
 
     @staticmethod
-    def _tail(path, end):
+    def _tail(f, end):
         """A fingerprint of the last part that was read, to tell a longer log from another one."""
         try:
-            with open(path, 'rb') as f:
-                f.seek(max(0, end - 300))
-                return int.from_bytes(hashlib.blake2b(f.read(min(end, 300)), digest_size=8).digest(), 'big', signed=True)
+            f.seek(max(0, end - 300))
+            return int.from_bytes(hashlib.blake2b(f.read(min(end, 300)), digest_size=8).digest(), 'big', signed=True)
         except OSError:
             return None
 
     def _save(self, db, state, end, changed):
         changed = changed or int(time.time() * 1e9)
         db.execute('INSERT OR REPLACE INTO files(id, read, changed, records, tail, model) VALUES(?,?,?,?,?,?)', (
-            state['id'], end, changed, state['records'], self._tail(state['path'], end) if state['path'] else None, state['model']))
+            state['id'], end, changed, state['records'], self._tail(state['file'], end) if state['file'] else None, state['model']))
 
     def _publish(self, db):
-        self.days, self.hours, self.models = {}, {}, {}
+        self.days, self.hours, self.models, self.costs = {}, {}, {}, {}
         # one line per model: an alias counts as its model, unless it stood for two
         real = dict(db.execute('SELECT alias, min(model) FROM aliases GROUP BY alias HAVING count(*)=1'))
         # by quarters of an hour, the smallest step between time zones: SQLite's own local time is slow
-        for at, service, model, *counts in db.execute(
-                'SELECT at / 900 * 900, service, model, sum(input), sum(cache),'
-                ' sum(output) FROM answers LEFT JOIN names USING(id) GROUP BY 1, 2, 3'):
+        # how long the prompt was is only known where an answer stands for one: not for the totals of a session or call
+        steps = ' + '.join(f'(input + cache > {n})' for n in prices.STEPS)
+        ledgers = ','.join(str(_hash(str(path))) for path in _ledgers())
+        for at, service, model, step, *counts, short, long in db.execute(
+                "SELECT at / 900 * 900, service, model,"
+                f" CASE WHEN service IN ('claude', 'codex', 'opencode') AND file NOT IN ({ledgers}) THEN {steps} ELSE 0 END,"
+                ' sum(input), sum(cache), sum(output), total(short), total(long)'
+                ' FROM answers LEFT JOIN names USING(id) LEFT JOIN writes USING(id) GROUP BY 1, 2, 3, 4'):
             hour = time.strftime('%Y-%m-%dT%H:00:00', time.localtime(at))
             for found, at in (self.days, hour[:10]), (self.hours, hour):
                 row = found.setdefault(at, {})
@@ -429,13 +490,18 @@ class Counter:
                 model = real.get(model, model) if service == 'mistral' else model
                 row = self.models.setdefault(hour[:10], {}).setdefault(service, {})
                 row[model] = row.get(model, 0) + counts[0] + counts[2]
-        db.execute('INSERT OR REPLACE INTO result(id, progress, days, hours, models) VALUES(1,?,?,?,?)',
-                   (self.progress, *map(json.dumps, (self.days, self.hours, self.models))))
+                cost = prices.cost(model, counts[0], short, long, counts[1], counts[2], step)
+                if cost is not None:
+                    row = self.costs.setdefault(hour[:10], {}).setdefault(service, {})
+                    row[model] = row.get(model, 0) + cost
+        db.execute('INSERT OR REPLACE INTO result(id, progress, days, hours, models, costs) VALUES(1,?,?,?,?,?)',
+                   (self.progress, *map(json.dumps, (self.days, self.hours, self.models, self.costs))))
         db.commit()
 
     @staticmethod
     def _add(db, service, answer, file, since):
-        key, at, *counts, model = answer
+        key, at, *counts, model = answer[:6]
+        written = (*answer[6:], 0, 0)[:2]                # to the cache: for a short time, for a long one
         if at is None or not any(counts):
             return
         at = _epoch(at)
@@ -447,33 +513,36 @@ class Counter:
                    (_hash(key), int(at), service, *counts, file))
         if model:
             db.execute('INSERT OR REPLACE INTO names VALUES(?,?)', (_hash(key), model))
+        if any(written):
+            db.execute('INSERT INTO writes VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET short=max(short,excluded.short),'
+                       ' long=max(long,excluded.long)', (_hash(key), *written))
 
-    def _lines(self, db, service, path, start, state, since):
+    def _lines(self, db, service, f, start, state, since):
         """Count the lines after `start`; yields how far it is. An unfinished last line waits."""
         needle, parse = LOGS[service]
         off = start
         rest, size = b'', _CHUNK
-        with open(path, 'rb') as f:
-            f.seek(start)
-            while True:
-                more = f.read(size)
-                data = rest + more
-                end = data.rfind(b'\n') + 1
-                if not end:
-                    if not more:
-                        break
-                    rest, size = data, size * 2      # a line longer than this: read on
-                    continue
-                found = needle.search(data, 0, end)
-                while found:                         # only the lines with counts are looked at
-                    stop = data.index(b'\n', found.start())
-                    self._line(db, service, parse, data[data.rfind(b'\n', 0, found.start()) + 1:stop], state, since)
-                    found = needle.search(data, stop, end)
-                off += end
-                rest, size = data[end:], _CHUNK
+        f.seek(start)
+        while True:
+            more = f.read(size)
+            data = rest + more
+            end = data.rfind(b'\n') + 1
+            if not end:
                 if not more:
                     break
-                yield off
+                rest, size = data, size * 2          # a line longer than this: read on
+                continue
+            found = needle.search(data, 0, end)
+            while found:                             # only the lines with counts are looked at
+                stop = data.index(b'\n', found.start())
+                self._line(db, service, parse, data[data.rfind(b'\n', 0, found.start()) + 1:stop], state, since)
+                found = needle.search(data, stop, end)
+            off += end
+            rest, size = data[end:], _CHUNK
+            if not more:
+                break
+            yield off
+            f.seek(off + len(rest))                  # _save may have read the tail meanwhile
         yield off
 
     def _line(self, db, service, parse, line, state, since):
@@ -485,6 +554,10 @@ class Counter:
             return
         before = state['records']
         answer = parse(d, state)
+        if isinstance(answer, list):
+            for one in answer:
+                self._add(db, service, one, state['id'], since)
+            return
         if answer and state['records'] and not before and answer[1] is not None:
             # Records from here on. Only the event of this same answer goes; earlier answers have no record.
             db.execute('DELETE FROM answers WHERE file=? AND service=? AND input=? AND cache=? AND output=?'
@@ -541,7 +614,8 @@ class Counter:
                         self._add(db, 'opencode', (
                             f'opencode:{key}', at / 1000, _count(use.get('input')) + _count(cache.get('write')), _count(cache.get('read')),
                             _count(use.get('output')) + _count(use.get('reasoning')),
-                            _model(model.get('id') or model.get('modelID') if isinstance(model, dict) else d.get('modelID'))), _hash(str(path)), since)
+                            _model(model.get('id') or model.get('modelID') if isinstance(model, dict) else d.get('modelID')),
+                            _count(cache.get('write'))), _hash(str(path)), since)
                     except (ValueError, TypeError, AttributeError):
                         pass                             # one odd answer
         for path in _hermes_files():
@@ -552,7 +626,7 @@ class Counter:
                     if session not in split and _count(at):
                         seen.add(session)
                         self._add(db, 'hermes', (f'hermes:{key}', at, _count(given) + _count(written), _count(cached), _count(out),
-                                                 _model(model)), _hash(str(path)), since)
+                                                 _model(model), _count(written)), _hash(str(path)), since)
                 split |= seen
 
     @staticmethod

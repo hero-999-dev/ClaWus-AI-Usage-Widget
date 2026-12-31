@@ -36,7 +36,7 @@ def drop_snapshot():
         pass
 
 
-VERSION = '2.21.0'
+VERSION = '2.22.0'
 
 
 LOG_MAX = 256 * 1024                # bytes
@@ -1052,6 +1052,19 @@ def agy_buckets(data):
     return out
 
 
+def _end_tree(p):
+    """End a program with the programs it started."""
+    import subprocess
+    if os.name == 'nt':
+        try:
+            subprocess.run(['taskkill', '/PID', str(p.pid), '/T', '/F'], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    p.kill()
+
+
 def _run(command, timeout, cwd):
     """(stdout, exit code) of a console program. On time-out it is ended with the programs it started:
     a child left behind keeps the pipe open, and waiting for that has no end."""
@@ -1062,11 +1075,7 @@ def _run(command, timeout, cwd):
         try:
             return p.communicate(timeout=timeout)[0], p.returncode
         except subprocess.TimeoutExpired:
-            if os.name == 'nt':
-                subprocess.run(['taskkill', '/PID', str(p.pid), '/T', '/F'], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False,
-                               creationflags=quiet)
-            p.kill()
+            _end_tree(p)
             p.stdout.close()
             raise
 
@@ -1157,11 +1166,125 @@ def antigravity_usage(max_age=300):
     return data
 
 
+# ── GitHub Copilot: its own program says the quota ───────────────────────────
+_copilot_cache = {'at': 0.0, 'ok': 0.0, 'data': None, 'retry': 0.0}
+
+
+def _program_folders():
+    return ([Path(d) for d in program_dirs()] +
+            [HOME / '.local' / 'bin', Path(os.environ.get('APPDATA') or HOME) / 'npm'])
+
+
+def _copilot_binary():
+    """The Copilot program itself, or None. Beside npm's `copilot.cmd`, which takes four times as long to answer."""
+    exe = 'copilot.exe' if os.name == 'nt' else 'copilot'
+    for folder in _program_folders():
+        try:
+            inner = folder / 'node_modules' / '@github' / 'copilot' / 'node_modules' / '@github'
+            found = next(inner.glob('copilot-*/' + exe), None) or folder / exe
+            if found.is_file():
+                return str(found)
+        except OSError:
+            pass
+    return None
+
+
+def _copilot_live():
+    """Ask the installed Copilot for the account's quota, as GitHub's own SDK does (account.getQuota over its stdio).
+    No model is called and the login stays with Copilot. None when it cannot say."""
+    import subprocess
+    import threading
+    binary = program('copilot')
+    if not binary:
+        return None
+    quiet = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    try:
+        proc = subprocess.Popen([binary, '--headless', '--no-auto-update', '--log-level', 'none', '--stdio'],
+                                cwd=str(Path(binary).parent), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, creationflags=quiet)
+    except OSError:
+        return None
+
+    def end():
+        if proc.poll() is None:
+            _end_tree(proc)
+    timer = threading.Timer(60, end)
+    timer.start()
+
+    def ask(number, method):
+        body = json.dumps({'jsonrpc': '2.0', 'id': number, 'method': method, 'params': {}}).encode()
+        proc.stdin.write(b'Content-Length: %d\r\n\r\n' % len(body) + body)
+        proc.stdin.flush()
+        size = 0
+        while line := proc.stdout.readline():
+            if line.lower().startswith(b'content-length:'):
+                size = int(line.split(b':')[1])
+            elif not line.strip() and size:
+                message, size = json.loads(proc.stdout.read(size)), 0
+                if message.get('id') == number and 'method' not in message:
+                    return message.get('result')
+        return None
+
+    try:
+        login = ask(1, 'auth.getStatus')
+        if isinstance(login, dict) and login.get('isAuthenticated') is False:
+            return {'signed_out': True}
+        return copilot_answer(ask(2, 'account.getQuota'))
+    except (OSError, ValueError, AttributeError):
+        pass
+    finally:
+        timer.cancel()
+        end()
+        proc.wait()
+        for pipe in (proc.stdin, proc.stdout):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+    return None
+
+
+def copilot_answer(result):
+    """The month's premium requests from an account.getQuota result; None when it is not one."""
+    quotas = result.get('quotaSnapshots') if isinstance(result, dict) else None
+    if not isinstance(quotas, dict):
+        return None
+    now, premium = time.time(), quotas.get('premium_interactions')
+    out = {'fetched': now, 'source': 'service', 'na': ['h5', 'week']}
+    if not isinstance(premium, dict):
+        return dict(out, month={'na': True, 'note': 'not reported'})
+    if premium.get('isUnlimitedEntitlement') is True or premium.get('entitlementRequests') == -1:
+        return dict(out, month={'na': True, 'note': 'unlimited'})
+    left = office_bridge.number(premium.get('remainingPercentage'))
+    if left is None:
+        return dict(out, month={'na': True, 'note': 'not reported'})
+    month = {'pct': min(100, max(0, 100 - left))}
+    reset = office_bridge.stamp(premium.get('resetDate'))
+    if reset and reset / 1000 > now + 3600:              # it can also say the present moment, which is no reset
+        month['reset'] = premium['resetDate']
+    return dict(out, month=month)
+
+
+def copilot_usage(max_age=1800):
+    """The quota that Copilot reports, at most every half hour: its program needs about ten seconds to start.
+    When it fails, its last answer for up to three hours."""
+    now = time.time()
+    if now - _copilot_cache['at'] < max_age and _copilot_cache['data'] is not None:
+        return _copilot_cache['data']
+    if now >= _copilot_cache['retry']:
+        data = _copilot_live()
+        if data:
+            _copilot_cache.update(at=now, ok=now, data=data, retry=0.0)
+            return data
+        _copilot_cache['retry'] = now + 900
+    return _last(_copilot_cache, now, 3 * 3600)
+
+
 def measured_at():
     # The cache times reflect successful responses, never the UI's repaint time.
     # Refresh sets `at` to 0 to ask again, so `ok` comes first.
     return {k: v.get('ok') or v.get('at') for k, v in [('claude', _remote_cache), ('cursor', _cursor_cache),
-            ('mistral', _mistral_cache), ('google', _antigravity_cache)]}
+            ('mistral', _mistral_cache), ('google', _antigravity_cache), ('copilot', _copilot_cache)]}
 
 
 def login_state():
@@ -1198,9 +1321,15 @@ def login_state():
         agy = _agy_binary()
         return agy and agy + ((_antigravity_credential() or {}).get('refresh_token') or '')
 
+    def copilot():           # the account's name; its token is not looked at
+        folder = Path(os.environ.get('COPILOT_HOME') or HOME / '.copilot')
+        lines = (folder / 'config.json').read_text(encoding='utf-8-sig').splitlines()
+        who = json.loads('\n'.join(x for x in lines if not x.lstrip().startswith('//'))).get('lastLoggedInUser') or {}
+        return who.get('login') and f"{who.get('host')}/{who['login']}"
+
     out = {}
     for name, read in (('claude', claude), ('codex', codex), ('cursor', cursor), ('mistral', _mistral_key),
-                       ('antigravity', antigravity)):
+                       ('antigravity', antigravity), ('copilot', copilot)):
         try:
             value = read()
         except FileNotFoundError:
@@ -1211,18 +1340,17 @@ def login_state():
     return out
 
 
-_COMMANDS = {'claude': 'claude', 'codex': 'codex', 'cursor': 'cursor-agent', 'mistral': 'vibe'}
+_COMMANDS = {'claude': 'claude', 'codex': 'codex', 'cursor': 'cursor-agent', 'mistral': 'vibe', 'copilot': 'copilot'}
 
 
 def program(name):
     """The full path of a service's command-line program, or None. Absolute folders only, never a project folder."""
     if name == 'antigravity':
         return _agy_binary()
-    found = _codex_binary() if name == 'codex' else None
+    found = _codex_binary() if name == 'codex' else _copilot_binary() if name == 'copilot' else None
     if found:
         return found
-    dirs = [Path(d) for d in program_dirs()] + [HOME / '.local' / 'bin', Path(os.environ.get('APPDATA') or HOME) / 'npm']
-    files = (d / (_COMMANDS[name] + end) for d in dirs for end in (('.exe', '.cmd') if os.name == 'nt' else ('',)))
+    files = (d / (_COMMANDS[name] + end) for d in _program_folders() for end in (('.exe', '.cmd') if os.name == 'nt' else ('',)))
     for p in files:
         try:
             if p.is_file():
@@ -1264,6 +1392,8 @@ def login_gap(name, data):
             if not binary:
                 return 'program'
             gone = not data and _run([binary, 'login', '--status'], 20, str(Path(binary).parent))[1] == 1
+        elif name == 'copilot':
+            gone = bool(data.get('signed_out')) or not data and not program(name)
         else:
             return None
     except Exception as exc:                             # half-written, or it did not answer: ask next time
@@ -1278,7 +1408,7 @@ def installed():
     Nothing is started and no network is used; a service that is missing was not found."""
     out = {name: 'login' for name, value in login_state().items() if value}
     local = Path(os.environ.get('LOCALAPPDATA') or HOME)
-    for name, app in (('claude', None), ('codex', None), ('mistral', None),
+    for name, app in (('claude', None), ('codex', None), ('mistral', None), ('copilot', None),
                       ('cursor', local / 'Programs' / 'cursor' / 'Cursor.exe'),
                       ('antigravity', local / 'Programs' / 'antigravity' / 'Antigravity.exe')):
         if name in out:
@@ -1307,7 +1437,7 @@ def forget(changed=None):
     also drops their old answers and tokens. None (the Refresh button) keeps the last answers
     until new ones arrive, and keeps Claude's back-off."""
     caches = {'claude': _remote_cache, 'codex': _codex_cache, 'cursor': _cursor_cache,
-              'mistral': _mistral_cache, 'antigravity': _antigravity_cache}
+              'mistral': _mistral_cache, 'antigravity': _antigravity_cache, 'copilot': _copilot_cache}
     for name in caches if changed is None else changed:
         cache = caches[name]
         if changed is None:
@@ -1322,7 +1452,7 @@ def forget(changed=None):
 
 
 _LIVE = {'claude': 'claude_remote', 'codex': 'codex_rl', 'cursor': 'cursor_remote',
-         'mistral': 'mistral_remote', 'antigravity': 'antigravity_remote'}
+         'mistral': 'mistral_remote', 'antigravity': 'antigravity_remote', 'copilot': 'copilot_remote'}
 
 
 def answered(name, res):
@@ -1350,13 +1480,14 @@ def collect_all(enabled=None, on_result=None, on_raw=None):
         except Exception as exc:
             _dbg('office export: ' + type(exc).__name__)
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         running = {}
         for name, fn in (('codex_rl', codex_usage),
                          ('claude_remote', claude_remote_usage),
                          ('cursor_remote', cursor_usage),
                          ('mistral_remote', mistral_usage),
-                         ('antigravity_remote', antigravity_usage)):
+                         ('antigravity_remote', antigravity_usage),
+                         ('copilot_remote', copilot_usage)):
             if enabled.get(name.split('_')[0], True):
                 running[pool.submit(fn)] = name
         push(None)

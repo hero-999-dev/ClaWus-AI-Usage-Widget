@@ -125,7 +125,7 @@ class LoginWatch(unittest.TestCase):
 
 class NoEstimates(unittest.TestCase):
     def test_conversations_stay_closed_without_a_live_reading(self):
-        live = ('claude_remote_usage', 'cursor_usage', 'mistral_usage', 'antigravity_usage')
+        live = ('claude_remote_usage', 'cursor_usage', 'mistral_usage', 'antigravity_usage', 'copilot_usage')
         ps = [patch.object(collectors, k, return_value=None) for k in live]
         files = Mock(return_value=[])
         ps.append(patch.object(collectors, '_recent_jsonl', files))

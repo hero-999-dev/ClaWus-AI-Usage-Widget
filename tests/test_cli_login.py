@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 import urllib.error
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -92,6 +93,23 @@ class Gap(unittest.TestCase):
         with patch.object(collectors, '_agy_binary', return_value='agy.exe'), \
                 patch.object(collectors, '_run', side_effect=OSError), patch.object(collectors, '_dbg'):
             self.assertIsNone(collectors.login_gap('antigravity', None))
+
+    def test_copilot(self):
+        for binary, data, want in (('copilot', {'signed_out': True}, 'login'), (None, None, 'program'), ('copilot', None, None),
+                                   ('copilot', {'month': {'pct': 3}}, None)):
+            with patch.object(collectors, 'program', return_value=binary):
+                self.assertEqual(collectors.login_gap('copilot', data), want)
+
+    def test_copilot_quota(self):
+        def answer(**premium):
+            return collectors.copilot_answer({'quotaSnapshots': {'premium_interactions': premium}})['month']
+        soon, now = '2099-01-01T00:00:00Z', datetime.now(timezone.utc).isoformat()
+        self.assertEqual(answer(remainingPercentage=75, entitlementRequests=200, resetDate=soon), {'pct': 25, 'reset': soon})
+        self.assertEqual(answer(remainingPercentage=100, resetDate=now), {'pct': 0})      # this very moment is no reset
+        self.assertEqual(answer(remainingPercentage=-20), {'pct': 100})
+        self.assertEqual(answer(entitlementRequests=-1)['note'], 'unlimited')
+        self.assertEqual(answer()['note'], 'not reported')
+        self.assertIsNone(collectors.copilot_answer(None))
 
     def test_the_scan_carries_it_to_the_card(self):
         with patch.object(collectors, 'claude_remote_usage', return_value=None):

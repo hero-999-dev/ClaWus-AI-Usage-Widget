@@ -152,6 +152,7 @@ class WidgetLayout(unittest.TestCase):
         a._root = self.root
         a.S = {**widget.DEFAULTS, 'tz_off': 1, 'services': {key: widget._default_service_cfg(key)
                                                            for key in widget.SERVICES}}
+        a.S['services']['copilot']['enabled'] = False          # as for everyone who had ClaWus before it
         a._cards, a._usage = {}, {}
         a._icon = a._office = None
         a._visible = False
@@ -187,7 +188,7 @@ class WidgetLayout(unittest.TestCase):
             self.assertLessEqual(len(a._ttitle()), 127)
             cv = a._office.canvas = widget.tk.Canvas(a._pop)
             a._office._fill_table()
-            self.assertEqual(sum(cv.type(i) == 'text' for i in cv.find_all()), 6*8)
+            self.assertEqual(sum(cv.type(i) == 'text' for i in cv.find_all()), 7*8)
 
     @staticmethod
     def antigravity(external, gemini=20, week=40):
@@ -208,7 +209,7 @@ class WidgetLayout(unittest.TestCase):
 
     def shown(self, key):
         card = self.app._cards[key]
-        return [(row['lab']['text'], row['pct']['text']) for row in (card['rows'][w] for w, _ in card['shown'])]
+        return [(row['lab']['text'], row['pct']['text']) for row in (card['rows'][w] for w, _ in card['shown'][0])]
 
     def test_a_limit_without_a_row_is_told_and_shown_when_it_gets_close(self):
         a = self.app
@@ -294,6 +295,8 @@ class WidgetLayout(unittest.TestCase):
     def test_every_other_card_asks_for_its_own_program(self):
         a, login = self.app, widget.cli_login
         self.addCleanup(a._meta.clear)
+        a.S['services']['copilot']['enabled'] = True
+        a._relayout()
         for key, (name, _command, page) in login.PROGRAMS.items():
             frame = a._cards[key]['ask'][0]
             title, text, foot = frame.winfo_children()
@@ -834,6 +837,28 @@ class WidgetLayout(unittest.TestCase):
         self.assertEqual(a._icon_color(), a.dc('avoid').lower())                     # removed: back to all
         self.assertEqual(len(list(a._icon_choices())), 2)
 
+    def test_the_icon_can_follow_an_api(self):
+        a = self.app
+        a._office = None
+        for cfg in a.S['services'].values():
+            cfg['enabled'] = False
+        day = {'cost': 45.0, 'tokens': [1, 2, 3], 'models': {}}
+        rows = {'openrouter': dict(days={datetime.now(timezone.utc).date().isoformat(): day}, at=time.time(), budget=50),
+                'deepseek': dict(days={}, at=time.time(), balance=9.5)}
+        a._api().data = rows
+        a.S.update(use='both', icon='all')
+        self.assertEqual(len(list(a._icon_choices())), 3)
+        self.assertEqual(a._icon_color(), widget.blend_status(90, a.dc))
+        a.S['icon'] = 'api:deepseek'
+        self.assertEqual(a._icon_color(), widget.blend_status(0, a.dc))
+        self.assertIn('| DeepSeek API $9.50', a._ttitle().replace('  ', ' '))
+        self.assertIn('OpenRouter API 90%', a._ttitle())
+        rows['deepseek']['balance'] = .5
+        self.assertEqual(a._icon_color(), widget.blend_status(100, a.dc))
+        a.S['use'] = 'plans'                                                # their cards are hidden: back to all
+        self.assertEqual((a._icon_service(), a._icon_color()), (None, widget.NO_READING))
+        self.assertNotIn('API', a._ttitle())
+
     def test_a_month_in_the_first_row_shows_its_date(self):
         a = self.app
         a._remote = {'cursor': {'h5': dict(pct=22, period='month', label='Auto')}}
@@ -879,14 +904,14 @@ class WidgetLayout(unittest.TestCase):
         a.S['services']['codex']['plan'] = 'Pro'
         shown = lambda: [w for w, r in a._cards['codex']['rows'].items() if r['slot'].winfo_manager()]
         a._recompute()
-        self.assertEqual(shown(), ['week', 'month'])
+        self.assertEqual(shown(), ['week'])
         a._remote = {'codex': {'h5': {'pct': 5.0, 'reset': None}, 'week': {'pct': 9.0, 'reset': None}}}
         a._recompute()                              # a live reading always counts
-        self.assertEqual(shown(), ['h5', 'week', 'month'])
+        self.assertEqual(shown(), ['h5', 'week'])
         a.S['services']['codex']['plan'] = 'Plus'
         a._remote = {'codex': {'h5': {'na': True, 'note': 'not reported'}, 'week': {'pct': 9.0, 'reset': None}}}
         a._recompute()
-        self.assertEqual(shown(), ['week', 'month'])
+        self.assertEqual(shown(), ['week'])
         a._open_config('codex')
         try:
             self.assertNotIn('limits', a._cfg_vars)
@@ -1183,6 +1208,47 @@ class WidgetLayout(unittest.TestCase):
                     a._close_tokens()
                 self.assertGreater(len(found), 20)
                 self.assertEqual([f for f in found if f[0] != widget.screens.px(widget.screens.BOX, scale)], [], (style, scale))
+
+    def test_added_credits_are_a_fourth_row_in_a_card_of_the_same_height(self):
+        a = self.app
+        now = datetime.now()
+        row = dict(pct=40, reset_l=now + timedelta(hours=2), stale=False)
+        for style in widget.STYLES:
+            a.S['style'] = style
+            for scale in (1, 1.25, 1.5, 1.75, 2, 3):
+                a._set_scale(scale)
+                a._meta = {}
+                a._remote = {'claude': {w: dict(pct=40) for w, _ in widget.WINDOWS}, 'codex': {'h5': {'na': True}, 'week': dict(pct=1)}}
+                a._usage = {'claude': {w: dict(row) for w, _ in widget.WINDOWS}, 'codex': {'h5': dict(pct=None, na=True), 'week': dict(row)}}
+                a._rebuild()
+                a._refresh_cards()
+
+                def rows(key):
+                    slots = [r['slot'] for r in a._cards[key]['rows'].values()] + [a._cards[key]['credit'][0]]
+                    return sum(bool(s.winfo_manager()) for s in slots)
+
+                def height(key):
+                    a._pop.update_idletasks()
+                    return a._cards[key]['credit'][0].master.winfo_reqheight()
+                before = height('claude')
+                self.assertEqual((rows('claude'), rows('codex')), (3, 1))
+                a._meta = {'claude': {'credit': '+€12.50'}, 'codex': {'credit': '1,250 left'}}
+                a._refresh_cards()
+                self.assertEqual((rows('claude'), rows('codex')), (4, 2))
+                self.assertEqual([a._cards[k]['credit'][1].cget('text') for k in ('claude', 'codex')], ['€12.50 left', '1,250 left'])
+                self.assertLessEqual(height('claude'), before, (style, scale))
+                tight = height('claude')
+                a._set_scale(4)                              # to a screen of another scale and back
+                a._set_scale(scale)
+                self.assertEqual(height('claude'), tight, (style, scale))
+                old = a._outer
+                a._build_content()                           # built from nothing with credits already there
+                a._keep_view()
+                old.destroy()
+                self.assertEqual((rows('claude'), height('claude')), (4, tight), (style, scale))
+                a._meta = {}
+                a._refresh_cards()
+                self.assertEqual((rows('claude'), height('claude')), (3, before), (style, scale))
 
     def test_a_service_can_be_added_by_hand_and_removed(self):
         a = self.app

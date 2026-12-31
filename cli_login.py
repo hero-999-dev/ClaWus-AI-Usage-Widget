@@ -1,4 +1,4 @@
-"""Sign-in through a service's own program: Claude Code, Codex, Mistral Vibe or agy.
+"""Sign-in through a service's own program: Claude Code, Codex, Mistral Vibe, agy or Copilot.
 
 ClaWus only starts the program's documented sign-in command in a console window of its own. The program opens the
 browser and keeps the sign-in where it always does; ClaWus neither sees the password nor stores anything here.
@@ -16,6 +16,7 @@ PROGRAMS = {
     'codex': ('Codex', ('login',), 'https://developers.openai.com/codex/cli'),
     'mistral': ('Mistral Vibe', ('--setup',), 'https://github.com/mistralai/mistral-vibe'),
     'antigravity': ('agy', ('login',), 'https://antigravity.google/docs/install/?tab=cli'),
+    'copilot': ('Copilot CLI', ('login',), 'https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli'),
 }
 
 _running = {}                # service -> its open sign-in

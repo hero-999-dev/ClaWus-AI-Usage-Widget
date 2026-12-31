@@ -131,7 +131,7 @@ class Quotas(unittest.TestCase):
                 self.assertIsNone(req.data)
 
     def test_hosted_models_have_no_direct_meter(self):
-        self.assertEqual(set(b.SOURCES), {'claude','codex','mistral','google','cursor'})
+        self.assertEqual(set(b.SOURCES), {'claude','codex','mistral','google','cursor','copilot'})
         self.assertFalse(hasattr(c, 'glm_usage'))
         self.assertFalse(hasattr(c, 'grok_usage'))
         snap = b.make_snapshot({'glm_remote': {'h5': {'pct': 95}},
@@ -170,14 +170,15 @@ class Quotas(unittest.TestCase):
 
     def test_disabled_services_are_never_polled(self):
         with patch.object(c,'_urlopen',side_effect=AssertionError('unexpected network')) as http,\
-             patch.object(c,'_agy_cli_usage') as cli:
+             patch.object(c,'_agy_cli_usage') as cli, patch.object(c,'_copilot_live') as cop:
             notices=[]
-            data=c.collect_all({k:False for k in ('claude','codex','mistral','cursor','antigravity')},notices.append)
+            data=c.collect_all({k:False for k in ('claude','codex','mistral','cursor','antigravity','copilot')},notices.append)
             self.assertFalse(data)
             self.assertTrue(notices)
             self.assertEqual(notices[0]['providers']['google']['status'],'disabled')
             http.assert_not_called()
             cli.assert_not_called()
+            cop.assert_not_called()
 
 
 if __name__ == '__main__':

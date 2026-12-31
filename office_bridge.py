@@ -20,7 +20,8 @@ import time
 
 SCHEMA = 1
 SOURCES = {'claude': 'claude_remote', 'codex': 'codex_rl', 'cursor': 'cursor_remote',
-           'mistral': 'mistral_remote', 'google': 'antigravity_remote'}
+           'mistral': 'mistral_remote', 'google': 'antigravity_remote',
+           'copilot': 'copilot_remote'}
 SCOPES = {'all', 'fable', 'opus', 'sonnet', 'haiku', 'argon', 'gemini', 'external', 'neon', 'auto', 'api'}
 PERIODS = ('h5', 'week', 'month')
 KINDS = ('service', 'snapshot', 'manual', 'header')

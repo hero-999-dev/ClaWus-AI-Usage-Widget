@@ -14,7 +14,7 @@ from PIL import ImageGrab
 import widget
 
 OUT = Path(__file__).parent / 'simulation'
-EXTRA = ['Grok', 'Copilot', 'Kimi', 'Qwen', 'DeepSeek', 'Perplexity', 'Windsurf']
+EXTRA = ['Grok', 'Kimi', 'Qwen', 'DeepSeek', 'Perplexity', 'Windsurf']
 CURSOR = dict(h5='Auto', week='API', month='Total')          # its three rows are all monthly
 USED = [(38, 59, 29), (12, 92, 10), (22, 71, 45), (8, 34, 74), (55, 18, 91)]
 

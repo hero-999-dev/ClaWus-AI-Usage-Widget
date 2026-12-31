@@ -8,7 +8,7 @@ import screens
 from language import tr
 
 NAMES = {'claude': 'Claude', 'codex': 'Codex', 'google': 'Antigravity', 'mistral': 'Mistral',
-         'cursor': 'Cursor'}
+         'cursor': 'Cursor', 'copilot': 'Copilot'}
 PERIODS = {'h5': '5 hours', 'week': 'Weekly', 'month': 'Monthly'}
 AGE_HOURS = {'h5': 1, 'week': 12, 'month': 24}
 STATUS = {'missing': 'No reading', 'unavailable': 'Unavailable', 'signed_out': 'Sign in',

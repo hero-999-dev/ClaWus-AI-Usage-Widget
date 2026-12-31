@@ -1,7 +1,12 @@
 Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop shortcut if you like. No administrator rights needed.
 
-- The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity) and shows a card for each. **Add** brings in the others, by hand if need be.
+- The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity, Copilot CLI) and shows a card for each. **Add** brings in the others, by hand if need be.
 - Cursor: newer versions of Cursor lock their own sign-in. The card then says **Sign in required**, and one click opens Cursor's page in your browser. You can also enter the numbers by hand.
+- New in 2.22.0: the token chart estimates what your tokens would cost **At API prices**, in total and per model. A subscription does not cost that. Models without a known price are left out and counted beside the sum.
+- New in 2.22.0: a **Copilot** card with the premium requests of the month, read through GitHub's Copilot CLI. After an update click **Add** to show it. The token chart counts Copilot CLI too.
+- New in 2.22.0: **Icon colour follows** can follow a connected API, and the text of the tray icon names its costs or balance.
+- Changed in 2.22.0: **Credits** you added to Claude or ChatGPT are a row of their own on the card, as a fourth one if need be. Without credits there is no row.
+- Faster in 2.22.0: the logs are read several times faster, and a bar shows how far the count is. After the update they are read once more.
 - New in 2.21.0: the cards of Claude, Codex, Mistral and Antigravity also say **Sign in required** when nobody is signed in. **Sign in** opens the service's own program (Claude Code, Codex, Mistral Vibe or agy), which signs you in through your browser; ClaWus never sees your password. If the program is missing, **Install** opens its page.
 - New in 2.21.0: when your Claude sign-in has ended, the Claude card says **Sign in required** too, instead of keeping old numbers.
 - New in 2.21.0: messages for connected APIs, when your monthly budget or the provider's limit fills up and when the balance gets low. Not yet tried with real accounts.

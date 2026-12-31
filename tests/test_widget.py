@@ -37,16 +37,17 @@ class RemoteWindows(unittest.TestCase):
         self.assertEqual(rem['month']['label'], 'Fable')
         self.assertEqual(meta['credit'], '+$12.50')
 
-    def test_codex_third_row_is_credits(self):
+    def test_codex_credits_are_named_only_when_there_are_any(self):
         def note(cr):
-            rem, _ = widget._remote_windows('codex', {'codex_rl': {'credits': cr}})
-            return rem['month']['note']
-        self.assertEqual(note({'unlimited': False, 'has': False, 'balance': '0'}), 'none')
+            rem, meta = widget._remote_windows('codex', {'codex_rl': {'credits': cr}})
+            self.assertNotIn('month', rem)
+            return meta['credit']
+        self.assertIsNone(note({'unlimited': False, 'has': False, 'balance': '0'}))
+        self.assertIsNone(note({'unlimited': False, 'has': True, 'balance': '0'}))
         self.assertEqual(note({'unlimited': False, 'has': True, 'balance': '1250'}), '1,250 left')
         self.assertEqual(note({'unlimited': False, 'has': True, 'balance': '12.5'}), '12.50 left')
         self.assertEqual(note({'unlimited': True, 'has': True, 'balance': '0'}), 'unlimited')
-        self.assertEqual(note(None), 'no live data')
-        self.assertEqual(widget.ROW_LABELS['codex']['month'], 'Credits')
+        self.assertIsNone(note(None))
 
     def test_fable_row_rolls_by_a_week(self):
         raw = {'claude_remote': {'month': {

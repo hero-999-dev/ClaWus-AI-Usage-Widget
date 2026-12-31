@@ -1,37 +1,39 @@
 """The tokens used per day, or per hour of one day, in the place of the cards, drawn from the counts of token_usage."""
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 from datetime import date, datetime, timedelta
 
 import language
+import prices
 import screens
 from language import tr
 
 NAMES = {'claude': 'Claude', 'codex': 'Codex', 'mistral': 'Mistral Vibe', 'antigravity': 'Antigravity', 'cursor': 'Cursor',
-         'opencode': 'OpenCode', 'hermes': 'Hermes'}
+         'opencode': 'OpenCode', 'hermes': 'Hermes', 'copilot': 'Copilot'}
 # without counts these are not named: few have them, and the first two are counted only through Pixel AI Orchestra
-IF_USED = ('antigravity', 'cursor', 'opencode', 'hermes')
+IF_USED = ('antigravity', 'cursor', 'opencode', 'hermes', 'copilot')
 IN_A_ROW = 5           # names in one row of the key of the colours
 SPANS = ('1', '7', '10', '15', '30', '60', '90', 'all')
 MODELS = 6             # the models of one service that get a place of their own
 DAY_BARS = 92          # longer times get a bar per 7 days, or per 28 when those are too many as well
 # Each service in its company's colour: Claude's orange, OpenAI's green, Mistral's yellow (its orange is
-# too close to Claude's), Google's blue, Cursor's white or black. OpenCode and Hermes have what is left. A colour filter keeps the family of
+# too close to Claude's), Google's blue, Cursor's white or black. OpenCode, Hermes and Copilot have what is left. A colour filter keeps the family of
 # each colour and moves them as far apart as its eye type needs; tests/test_tokens.py measures that.
 # {filter: (on dark cards, on light cards)}
 SERVICE_COLORS = {
-    'Off': (('#D97757', '#2BD4A8', '#FFD800', '#4285F4', '#FFFFFF', '#A283AA', '#AEA4EF'),
-            ('#B8532F', '#10A37F', '#C79200', '#1967D2', '#262626', '#840876', '#0C001F')),
-    'Weak green': (('#FD8537', '#0F9B89', '#FFF12F', '#9EBDFF', '#FFFFFF', '#E911FD', '#B0DCBA'),
-                   ('#842B02', '#1590A1', '#B49600', '#0922D7', '#000000', '#23146A', '#290103')),
-    'Weak red': (('#FD8537', '#25C2C2', '#FFF12F', '#8688FE', '#FFFFFF', '#FE436B', '#B0CB6A'),
-                 ('#6E1E00', '#086B6C', '#A69C13', '#4074FB', '#000000', '#1E0260', '#6411B7')),
-    'Weak blue': (('#FF8162', '#11A22F', '#F4CE23', '#78C7FD', '#FFFFFF', '#A1B63C', '#A5832F'),
-                  ('#9A3C00', '#044B11', '#B49600', '#3E52FC', '#000000', '#560140', '#F80DC2')),
-    'Grayscale': (('#C0C0C0', '#878787', '#E1E1E1', '#A5A5A5', '#FFFFFF', '#D1D1D1', '#959595'),
-                  ('#696969', '#262626', '#9C9C9C', '#474747', '#000000', '#121212', '#828282')),
-    'High contrast': (('#FD5B0B', '#2196A7', '#F4CE23', '#9EBDFF', '#FFFFFF', '#7109DA', '#952E07'),
-                      ('#6E1E00', '#107C8B', '#B49600', '#3600AA', '#000000', '#1C0339', '#FD00F7'))}
+    'Off': (('#D97757', '#2BD4A8', '#FFD800', '#4285F4', '#FFFFFF', '#A283AA', '#AEA4EF', '#78FFA5'),
+            ('#B8532F', '#10A37F', '#C79200', '#1967D2', '#262626', '#840876', '#0C001F', '#0000C3')),
+    'Weak green': (('#FD8537', '#0F9B89', '#FFF12F', '#9EBDFF', '#FFFFFF', '#E911FD', '#B0DCBA', '#699600'),
+                   ('#842B02', '#1590A1', '#B49600', '#0922D7', '#000000', '#23146A', '#290103', '#7869FF')),
+    'Weak red': (('#FD8537', '#25C2C2', '#FFF12F', '#8688FE', '#FFFFFF', '#FE436B', '#B0CB6A', '#FF00C3'),
+                 ('#6E1E00', '#086B6C', '#A69C13', '#4074FB', '#000000', '#1E0260', '#6411B7', '#A596B4')),
+    'Weak blue': (('#FF8162', '#11A22F', '#F4CE23', '#78C7FD', '#FFFFFF', '#A1B63C', '#A5832F', '#96FFD2'),
+                  ('#9A3C00', '#044B11', '#B49600', '#3E52FC', '#000000', '#560140', '#F80DC2', '#00003C')),
+    'Grayscale': (('#C0C0C0', '#878787', '#E1E1E1', '#A5A5A5', '#FFFFFF', '#D1D1D1', '#959595', '#F0F0F0'),
+                  ('#696969', '#262626', '#9C9C9C', '#474747', '#000000', '#121212', '#828282', '#030303')),
+    'High contrast': (('#FD5B0B', '#2196A7', '#F4CE23', '#9EBDFF', '#FFFFFF', '#7109DA', '#952E07', '#A569FF'),
+                      ('#6E1E00', '#107C8B', '#B49600', '#3600AA', '#000000', '#1C0339', '#FD00F7', '#A54B00'))}
 
 
 def number(n):
@@ -95,6 +97,18 @@ def by_model(days, models, dates, service):
     return sorted(found.items(), key=lambda x: (-x[1], x[0])) + [(None, rest)] * (rest > 0)
 
 
+def spent(days, models, costs, dates, service):
+    """(dollars at the API prices, tokens without the cache that have no price) of these days."""
+    money, bare = 0, sum(row[0] + row[2] for row in totals(days, dates, service))
+    for day in dates:
+        for key, found in costs.get(day.isoformat(), {}).items():
+            if service in ('all', key):
+                money += sum(found.values())
+                counts = models.get(day.isoformat(), {}).get(key, {})
+                bare -= sum(counts.get(name, 0) for name in found)
+    return money, max(0, bare)
+
+
 def bar_days(n):
     """How many days one bar stands for when n days are shown."""
     return 1 if n <= DAY_BARS else 7 if n <= DAY_BARS * 7 else 28
@@ -111,6 +125,7 @@ class View:
         self.owner, self.store = owner, store
         C, f, px = owner._C, owner._F, owner._px
         self.C, self.colors = C, colors
+        self._busy = None                                # since when a count runs
         self._job, self._seen, self._day, self._cols = None, None, None, None
         dlg = self.frame = tk.Frame(owner._grid, bg=C['card'], highlightbackground=C['border'],
                                     highlightthickness=2 if owner._pixel else 1)
@@ -146,20 +161,25 @@ class View:
         sums = tk.Frame(dlg, bg=C['card'])
         sums.pack(fill='x', padx=16)
         self.sums, self.swatches = {}, []
-        for column, (key, name) in enumerate((('input', 'Input'), ('output', 'Output'), ('cache', 'From cache'))):
-            sums.columnconfigure(column, weight=1, uniform='sum')
+        for column, (key, name) in enumerate((('input', 'Input'), ('output', 'Output'), ('cache', 'From cache'),
+                                               ('cost', 'At API prices'))):
+            sums.columnconfigure(column, weight=1)
             cell = tk.Frame(sums, bg=C['card'])
             cell.grid(row=0, column=column, sticky='w')
             head = tk.Frame(cell, bg=C['card'])
             head.pack(anchor='w')
-            if key != 'cache':
+            if key in ('input', 'output'):
                 self.swatches.append(tk.Frame(head, bg=C['card'], width=10, height=10))
                 self.swatches[-1].pack(side='left', padx=(3, 3))
             label(head, tr(name), 'muted').pack(side='left')
             if key == 'cache':
                 label(head, '(' + tr('not in the chart') + ')', 'muted').pack(side='left')
-            self.sums[key] = label(cell, '0', size=14, bold=True)
-            self.sums[key].pack(anchor='w')
+            line = tk.Frame(cell, bg=C['card'])
+            line.pack(anchor='w')
+            self.sums[key] = label(line, '0', size=14, bold=True)
+            self.sums[key].pack(side='left')
+        self.bare = label(line, color='muted')           # how many tokens have no price
+        self.bare.pack(side='left')
 
         # the key of the chart with all services: colour, name and tokens of each
         self.legend = tk.Frame(dlg, bg=C['card'])
@@ -197,7 +217,9 @@ class View:
         self.split.pack(fill='x', padx=16, pady=(2, 0))
         self.peak = label(dlg, color='muted')
         self.peak.pack(fill='x', padx=16, pady=(2, 0))
-        self.foot = label(dlg, tr('Counted from the logs on this computer. Cursor and Antigravity keep no counts there: only their use through Pixel AI Orchestra is shown.'),
+        self.foot = label(dlg, tr('Counted from the logs on this computer. Cursor and Antigravity keep no counts there: only their use through Pixel AI Orchestra is shown.')
+                          + ' ' + tr('The dollars are an estimate at the public API prices of {}; a subscription does not cost that.',
+                                     language.day(date.fromisoformat(prices.READ), True)),
                           'muted')
         self.foot.pack(fill='x', padx=16, pady=(2, 8))
 
@@ -205,7 +227,7 @@ class View:
         self.fonts = [tkfont.Font(root=dlg, family=f, size=screens.font_size(n, owner._scale)) for n in (9, 11)]
         cv.config(width=px(620), height=px(150))
         for text in (self.note, self.split, self.peak, self.foot):
-            text.config(wraplength=owner._W - px(2 * 18 + 2 * 16 + 6))
+            text.config(wraplength=owner._W - px(2 * 18 + 2 * 16 + 8))
         # what only one of the two views shows, with its place: _fill takes it away and puts it back
         self._places = [(w, {**w.pack_info(), 'before': after}) for w, after in (
             (self.legend, cv), (self.split, self.peak), (self.models, cv),
@@ -297,6 +319,7 @@ class View:
         if not self.open():
             return
         busy = self.store.progress is not None
+        self._busy = (self._busy or time.monotonic()) if busy else None
         if self._seen != self._state():
             self._fill()
         if busy:
@@ -408,21 +431,35 @@ class View:
             self.back.master.pack_forget()
         for n, key in enumerate(('input', 'cache', 'output')):
             self.sums[key].config(text=number(sum(row[n] for row in self.rows)))
+        money, bare = spent(self.store.days, self.store.models, self.store.costs, [last] if self.hourly else days, service)
+        self.sums['cost'].config(text=self._dollars(money) if money or not bare else '—')
+        self.bare.config(text='(' + tr('{} without a price', number(bare)) + ')' if bare else '')
         self.draw()
+
+    @staticmethod
+    def _dollars(money):
+        import api_chart                                 # it draws with this module
+        return '≈ ' + api_chart.money(money)
 
     def _name_models(self, dates, service):
         found = by_model(self.store.days, self.store.models, dates, service)
         whole = sum(n for _name, n in found)
+        costs = {}
+        for day in dates:
+            for name, money in self.store.costs.get(day.isoformat(), {}).get(service, {}).items():
+                costs[name] = costs.get(name, 0) + money
         named = [(tr('Unknown model') if name is None else name, n) for name, n in found]
         if len(named) > MODELS:
             more = named[MODELS - 1:]
             named[MODELS - 1:] = [(tr('{} more models', len(more)), sum(n for _name, n in more))]
-        for (cell, name, tokens, share), row in zip(self.cells, named + [None] * MODELS):
+        for (cell, name, tokens, share), row in zip(self.cells, named + [None] * MODELS):      # "2 more models" has no price here
             if row:
                 part = row[1] / whole * 100
                 name.config(text=row[0])
                 tokens.config(text=number(row[1]))
                 share.config(text='<1%' if part < 1 else f'{min(part, 99) if len(named) > 1 else part:.0f}%')
+                if row[0] in costs:
+                    share.config(text=f"{share['text']} · {self._dollars(costs[row[0]])}")
                 cell.grid()
             else:
                 cell.grid_remove()
@@ -438,8 +475,14 @@ class View:
         heights = [sum(row) for row in self.parts]
         top = max(heights)
         self._tell()
+        done = self.store.progress
+        if done is not None and (not top or self._busy and time.monotonic() - self._busy > 1.5):    # the short ones need no bar
+            middle, wide, thick = (h // 2 + px(18), px(300), px(8)) if not top else (px(2), w, px(4))
+            left = (w - min(w, wide)) // 2
+            for share, color in ((1, 'border'), (done, 'accent')):
+                cv.create_rectangle(left, middle - thick // 2, left + round(min(w, wide) * share), middle + thick // 2, fill=C[color], width=0)
         if not top:
-            text = '' if self.store.progress is not None else tr('No token counts found.')
+            text = tr('No token counts found.') if done is None else tr('Reading the logs: {}%', int(done * 100))
             cv.create_text(w // 2, h // 2, text=text, font=big, fill=C['muted'])
             return
         step = axis_step(top)

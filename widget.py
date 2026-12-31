@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.21.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.22.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -311,6 +311,7 @@ SERVICES = {
     'cursor':  dict(name='Cursor', plans=('Pro', 'Ultra'), default_plan='Pro'),
     'mistral': dict(name='Mistral', plans=('Free', 'EDU', 'Pro'), default_plan='Free'),
     'antigravity': dict(name='Antigravity', plans=('Free', 'Pro', 'Ultra'), default_plan='Free'),
+    'copilot': dict(name='Copilot', plans=(), default_plan=''),          # it does not say which plan
 }
 # A service ClaWus cannot read, added by hand under a name of the user's choice. Its key is 'own-1', …
 # and it joins SERVICES when the settings are loaded or when it is saved.
@@ -321,11 +322,10 @@ def is_own(key):
 
 # Per-service row-label overrides (services whose real windows differ).
 # third row = a model's own weekly limit where the service has no monthly one
-ROW_LABELS = {'claude': {'month': 'Fable'}, 'antigravity': {'month': '3P week'},
-              'codex': {'month': 'Credits'}}
+ROW_LABELS = {'claude': {'month': 'Fable'}, 'antigravity': {'month': '3P week'}}
 WINDOWS = [('h5', '5h'), ('week', 'Weekly'), ('month', 'Monthly')]
 # windows a plan does not have; a live reading for one still shows it
-NO_WINDOW = {('codex', 'Pro'): ('h5',),
+NO_WINDOW = {('codex', 'Pro'): ('h5',), ('copilot', ''): ('h5', 'week'),
              **{('mistral', plan): ('h5', 'week') for plan in SERVICES['mistral']['plans']}}
 
 
@@ -429,6 +429,8 @@ def load_cfg():
         svc = {k: cfg for k, cfg in svc.items() if is_own(k)}
         svc.update({k: dict(enabled=found.get(k) == 'login') for k in SERVICES if not is_own(k)})
         s['startup'] = False
+    else:                                # Copilot came with 2.22.0: found under Add, not put between the user's cards
+        svc = {'copilot': dict(enabled=False), **svc}
     s['services'] = {k: {**_default_service_cfg(k), **(svc.get(k) or {})}
                      for k in SERVICES}
     parked = s['parked'] if isinstance(s['parked'], (list, tuple)) else ()
@@ -439,7 +441,7 @@ def load_cfg():
         s['use'], s['parked'] = '', []
     if s['use'] not in ('', *USES):
         s['use'] = ''
-    if s['icon'] not in ('all', *SERVICES):
+    if s['icon'] not in ('all', *SERVICES, *('api:' + k for k in api_usage.PROVIDERS)):
         s['icon'] = DEFAULTS['icon']
     for k in SERVICES:
         s['services'][k].pop('limits', None)      # estimated limits, used until 2.4.1
@@ -562,9 +564,9 @@ def _iso_to_local(iso, tz_off):
         return None
 
 def _codex_credits(cr):
-    """Codex's third row text: the ChatGPT credit balance from the rate_limits snapshot."""
+    """The ChatGPT credit balance from the rate_limits snapshot, or None when there is none."""
     if not cr:
-        return 'no live data'
+        return None
     if cr.get('unlimited'):
         return 'unlimited'
     try:
@@ -572,7 +574,7 @@ def _codex_credits(cr):
     except ValueError:
         return str(cr.get('balance'))
     if not cr.get('has') or bal <= 0:
-        return 'none'
+        return None
     return f"{bal:,.0f} left" if bal == int(bal) else f"{bal:,.2f} left"
 
 
@@ -605,10 +607,9 @@ def _remote_windows(key, raw):
         if r.get('h5') or r.get('week'):
             for k in ('h5', 'week'):
                 out.setdefault(k, {'na': True, 'note': 'not reported'})
-        out['month'] = {'na': True, 'note': _codex_credits(r.get('credits'))}
-        return out, r
+        return out, dict(r, credit=_codex_credits(r.get('credits')))
     src = {'cursor': 'cursor_remote',
-           'mistral': 'mistral_remote', 'antigravity': 'antigravity_remote'}.get(key)
+           'mistral': 'mistral_remote', 'antigravity': 'antigravity_remote', 'copilot': 'copilot_remote'}.get(key)
     if not src:
         return {}, {}
     r = raw.get(src) or {}
@@ -1072,7 +1073,7 @@ class App:
         return bool(self.S['quiet']) and pace.is_quiet(lnow(self.S['tz_off']).hour, self.S['quiet_from'], self.S['quiet_to'])
 
     def _icon_choices(self):
-        """The menu of whose limits colour the tray icon: every service, or one."""
+        """The menu of whose limits colour the tray icon: every service and API, or one."""
         def item(value, text):
             return pystray.MenuItem(text, lambda *_: self._root.after(0, self._on_icon, value),
                                     checked=lambda _i: (self._icon_service() or 'all') == value, radio=True)
@@ -1080,6 +1081,8 @@ class App:
         for k, cfg in list(self.S['services'].items()):
             if cfg.get('enabled') and k in SERVICES:
                 yield item(k, SERVICES[k]['name'].replace('&', '&&'))
+        for k in self._icon_apis():
+            yield item(k, f'{api_usage.PROVIDERS[k[4:]][0]} API')
 
     def _use_choices(self):
         """The menu of what the cards are about: the limits of subscriptions, the costs of APIs, or both."""
@@ -1138,9 +1141,14 @@ class App:
             self._icon.update_menu()
 
     def _icon_service(self):
-        """The service whose limits colour the icon, or None for all of them."""
+        """The service or API ('api:' before its name) that colours the icon, or None for all of them."""
         chosen = self.S.get('icon')
+        if chosen in self._icon_apis():
+            return chosen
         return chosen if (self.S['services'].get(chosen) or {}).get('enabled') else None
+
+    def _icon_apis(self):
+        return ['api:' + k for k in self._api_shown() if k]
 
     def _icon_color(self):
         """The colour of the fullest limit, flowing from green over yellow to red."""
@@ -1149,6 +1157,7 @@ class App:
             pcts = self._pcts(chosen)
         else:
             pcts = [p for k, cfg in self.S['services'].items() if cfg.get('enabled') for p in self._pcts(k)]
+            pcts += [p for k in self._icon_apis() for p in self._pcts(k)]
             if self._office:
                 pcts.extend(row['used'] for row in self._office.metrics['rows'] if row['fresh'])
         return blend_status(max(pcts), self.dc) if pcts else NO_READING
@@ -1164,13 +1173,20 @@ class App:
         self._icon.icon = self._tray_image()
         self._icon.title = self._ttitle()
         offered = [(k, SERVICES[k]['name']) for k, cfg in self.S['services'].items()
-                   if cfg.get('enabled') and k in SERVICES]
+                   if cfg.get('enabled') and k in SERVICES] + self._icon_apis()
         if offered != self._menu_services:       # a service came or went: the menu lists them
             self._menu_services = offered
             self._icon.update_menu()
 
     def _pcts(self, k):
-        """Every current percentage of a service, the Orchestra rows included."""
+        """Every current percentage of a service, the Orchestra rows included. For an API: how much of its budget or
+        limit is used; a balance counts as full when it is low, and as unused when it is not."""
+        if k.startswith('api:'):
+            row = self._api().data.get(k[4:]) or {}
+            if not row:
+                return []
+            used, low = api_usage.used(row), api_usage.low(row)
+            return [p for p in (used, None if low is None else 100 * low) if p is not None]
         pcts = [d.get('pct') for _id, _name, d in self._limits(k)
                 if not (d.get('na') or d.get('stale'))
                 and d.get('pct') is not None]
@@ -1194,7 +1210,22 @@ class App:
                              else f"{name} {worst:.0f}%")
             else:
                 parts.append(f"{name} —")
+        apis = []
+        for k in self._icon_apis():
+            row = self._api().data.get(k[4:])
+            if row:
+                apis.insert(0 if k == source else len(apis), f'{api_usage.PROVIDERS[k[4:]][0]} API {self._api_words(row)}')
+        parts = apis + parts if source and source.startswith('api:') else parts + apis
         return f"ClaWus  |  {' · '.join(parts) if parts else tr('AI limits')}"[:127]      # Windows' limit
+
+    def _api_words(self, row):
+        """An API in a few words: the share of its limit, else its balance, else what this month cost."""
+        import api_chart                                 # it draws with this module
+        used, now, currency = api_usage.used(row), api_usage.month(row), row.get('currency') or 'USD'
+        if used is not None:
+            return tr('{}% left', round(max(0, 100 - used))) if self.S.get('show') == 'left' else f'{used:.0f}%'
+        held = row.get('balance')
+        return api_chart.money(now['cost'] if held is None else held, currency)
 
     def _tray_click(self, *_):
         self._clicked = screens.cursor()         # now: the mouse is on the icon, so this is its screen
@@ -1248,6 +1279,7 @@ class App:
         self._sync_cards()
         self._refresh()
         screens.scale_tree(outer, self._scale)
+        self._tighten(self._cards)
         self._show_update()
         self._fit_height()
         if not self._behind:
@@ -1509,11 +1541,6 @@ class App:
                             activeforeground=C['accent'], cursor='hand2',
                             command=lambda k=key: self._open_config(k))
         cfg_btn.pack(side='right')
-        # usage credits the user has added (Claude), e.g. "+€12.50"
-        credit = tk.Label(head, text='', font=(self._F,8,'bold'),
-                          fg=C['accent'], bg=C['card'])
-        credit.pack(side='right')
-        self._cards[key]['credit'] = credit
         if key == 'cursor':
             self._cards[key]['out'] = out = tk.Button(
                 head, bd=0, padx=2, pady=0, font=(self._F,8), fg=C['muted'], bg=C['card'],
@@ -1542,7 +1569,15 @@ class App:
             info = tk.Label(slot, text='', font=(self._F,8),
                             fg=C['muted'], bg=C['card'], anchor='w')
             info.pack(fill='x', padx=(56,0))
-            self._cards[key]['rows'][w] = dict(slot=slot, lab=lab, bar=bar, pct=pct, info=info)
+            self._cards[key]['rows'][w] = dict(slot=slot, row=row, lab=lab, bar=bar, pct=pct, info=info)
+        if key in ('claude', 'codex'):                   # one line, on the card only while there are credits
+            line = tk.Frame(card, bg=C['card'])
+            lab = tk.Label(line, font=(self._F,9,'bold'), fg=C['muted'], bg=C['card'], width=7, anchor='w', bd=0, pady=0, padx=3)
+            lab.pack(side='left')
+            self._worded(lambda: lab.config(text=tr('Credits')))
+            left = tk.Label(line, font=(self._F,9,'bold'), fg=C['accent'], bg=C['card'], anchor='w', bd=0, pady=0)
+            left.pack(side='left', padx=(2,0))
+            self._cards[key]['credit'] = line, left
         if key == 'cursor' or key in cli_login.PROGRAMS:
             self._cards[key]['ask'] = self._build_sign_in(card, key)
 
@@ -1740,6 +1775,7 @@ class App:
         store = self._api()
         if self._api_drawn != store.version:
             self._refresh_apis()
+            self._draw_icon()
             self._alert(services=False)
         if store.busy:
             self._api_job = self._root.after(500, self._api_follow)
@@ -2049,8 +2085,8 @@ class App:
          'The sign-ins and logs of the AI tools you use here. From the logs ClaWus takes only token counts, '
          'limits, times and model names.'),
         ('Asked over the internet',
-         'Anthropic, Mistral and Cursor are asked for your usage with your own sign-in. Codex and Antigravity are '
-         'read through their own programs, which ask OpenAI and Google. GitHub is asked after the start and then '
+         'Anthropic, Mistral and Cursor are asked for your usage with your own sign-in. Codex, Antigravity and '
+         'Copilot are read through their own programs, which ask OpenAI, Google and GitHub. GitHub is asked after the start and then '
          'once a day for a new version. If you connect an API, its provider is asked for your costs once an hour.'),
         ('Shared on this computer',
          'A small file for Pixel AI Orchestra with percentages, model names and daily token counts. '
@@ -2501,6 +2537,8 @@ class App:
             outers.setdefault(name == 'Pixel', parts['_outer'])
         for outer in outers.values():
             screens.scale_tree(outer, scale, images)
+        for cards in (self._cards, *(parts['_cards'] for parts, _worn in self.__dict__.get('_views', {}).values())):
+            self._tighten(cards)
         self._show_update()
         self._pop.update_idletasks()
         self._need = {pixel: outer.winfo_reqheight() for pixel, outer in outers.items()}
@@ -2998,12 +3036,9 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     def _sync_cards(self):
-        """Plan chip and added credit of every card, from the settings and the last reading."""
+        """Plan chip of every card, from the settings and the last reading."""
         for key, card in self._cards.items():
             cfg = self.S['services'][key]
-            live = cfg['mode'] == 'auto' and cfg.get('enabled', True)
-            credit = (self._meta.get(key) or {}).get('credit') if live else None
-            card['credit'].config(text=credit or '')
             state = tr('checking…' if key in self._waiting else cfg['mode'])
             txt = f"{cfg['plan']} · {state}" if cfg['plan'] else state
             card['chip'].config(text=f'[{txt}]' if self._pixel else txt)
@@ -3060,11 +3095,52 @@ class App:
             elif (remote.get(w) or {}).get('pct') is not None:
                 keep = True
             else:
-                keep = w in offered and not (w in remote and d.get('na')
-                                             and d.get('note') in (None, 'not reported'))
+                keep = w in offered and (key, w) != ('codex', 'month') and not (
+                    w in remote and d.get('na') and d.get('note') in (None, 'not reported'))
             if keep:
                 shown.append((w, label))
         return shown or WINDOWS
+
+    def _credit(self, key):
+        """What is left of the credits the user has added to Claude or ChatGPT, '' without any."""
+        credit = (self._meta.get(key) or {}).get('credit') if self.S['services'][key]['mode'] == 'auto' else None
+        if credit and credit.startswith('+'):            # Claude: '+€12.50'
+            return tr('{} left', credit[1:])
+        return language.note(credit) if credit else ''
+
+    def _space_rows(self, card):
+        """The room around a card's rows, from the sizes they were built with, at the scale of now."""
+        for r in card['rows'].values():
+            for part in (r['row'], r['lab'], r['pct'], r['info']):
+                opts, _font, _manager, place, _gaps = screens.design(part)
+                if part is r['row']:
+                    part.pack_configure(pady=0 if card['tight'] else tuple(map(self._px, place['pady'])))
+                    continue
+                pady, border, padx = (opts.get(name, 0) for name in ('pady', 'borderwidth', 'padx'))
+                if card['tight']:                        # what the border took at the sides stays
+                    part.config(pady=0, bd=0, padx=self._px(padx) + self._px(border))
+                else:
+                    part.config(pady=self._px(pady), bd=self._px(border), padx=self._px(padx))
+
+    def _tighten(self, cards):
+        """After scale_tree, which gives every widget the size it was built with."""
+        for card in cards.values():
+            if card.get('tight'):
+                self._space_rows(card)
+
+    def _place_rows(self, card, shown, credit):
+        """Put the rows on a card. With credits under three limits the rows move closer together, so the
+        card stays as high as the others."""
+        card['tight'] = bool(credit) and len(shown) > 2
+        self._space_rows(card)
+        for r in card['rows'].values():
+            r['slot'].pack_forget()
+        if card.get('credit'):
+            card['credit'][0].pack_forget()
+        for w, _ in shown:
+            card['rows'][w]['slot'].pack(fill='x', expand=True)
+        if credit:
+            card['credit'][0].pack(fill='x', expand=True)
 
     def _refresh_cards(self):
         C = self._C
@@ -3094,18 +3170,17 @@ class App:
                     update()
                     if card.get('shown') != SIGN_IN:
                         card['shown'] = SIGN_IN
-                        for r in card['rows'].values():
-                            r['slot'].pack_forget()
+                        self._place_rows(card, (), '')
                         frame.pack(fill='both', expand=True)
                     card['dot'].config(bg=NO_READING)
                     continue
                 frame.pack_forget()
-            if card.get('shown') != shown:
-                card['shown'] = shown
-                for r in card['rows'].values():
-                    r['slot'].pack_forget()
-                for w, _ in shown:
-                    card['rows'][w]['slot'].pack(fill='x', expand=True)
+            credit = self._credit(key) if card.get('credit') else ''
+            if card.get('shown') != (shown, bool(credit)):
+                card['shown'] = shown, bool(credit)
+                self._place_rows(card, shown, credit)
+            if credit:
+                card['credit'][1].config(text=credit)
             for w, wlabel in shown:
                 r = card['rows'][w]
                 r['lab'].config(text=self._label(key, w, wlabel))
