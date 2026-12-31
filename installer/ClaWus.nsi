@@ -1,5 +1,5 @@
 ; ClaWus setup. Build:
-;   makensis /INPUTCHARSET UTF8 /DVERSION=2.22.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
+;   makensis /INPUTCHARSET UTF8 /DVERSION=2.23.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
 ; For the current user only, so no administrator rights. An update keeps settings.json.
 Unicode true
 !include MUI2.nsh
@@ -141,6 +141,19 @@ Section
   WriteRegDWORD HKCU "${KEY}" NoRepair 1
 SectionEnd
 
+; the key of a connected API, and those of further organizations of the same provider
+!macro ForgetKey NAME
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API ${NAME}"'
+  Pop $0
+!macroend
+!macro ForgetKeys NAME
+  !insertmacro ForgetKey "${NAME}"
+  !insertmacro ForgetKey "${NAME}-2"
+  !insertmacro ForgetKey "${NAME}-3"
+  !insertmacro ForgetKey "${NAME}-4"
+  !insertmacro ForgetKey "${NAME}-5"
+!macroend
+
 Section Uninstall
   !insertmacro CLOSE_APP
   RMDir /r "$INSTDIR\_internal"
@@ -151,24 +164,15 @@ Section Uninstall
   Delete "$INSTDIR\clawus-tokens-damaged-*"
   Delete "$INSTDIR\clawus-api.json"
   Delete "$INSTDIR\clawus-api.tmp"
-  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API claude"'      ; the keys of connected APIs
-  Pop $0
-  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API openai"'
-  Pop $0
-  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API openrouter"'
-  Pop $0
-  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API deepseek"'
-  Pop $0
-  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API kimi"'
-  Pop $0
-  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API mistral"'
-  Pop $0
-  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API together"'
-  Pop $0
-  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API vercel"'
-  Pop $0
-  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus API xai"'
-  Pop $0
+  !insertmacro ForgetKeys claude
+  !insertmacro ForgetKeys openai
+  !insertmacro ForgetKeys openrouter
+  !insertmacro ForgetKeys deepseek
+  !insertmacro ForgetKeys kimi
+  !insertmacro ForgetKeys mistral
+  !insertmacro ForgetKeys together
+  !insertmacro ForgetKeys vercel
+  !insertmacro ForgetKeys xai
   nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus Cursor 0"'      ; the sign-in to Cursor
   Pop $0
   nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus Cursor 1"'

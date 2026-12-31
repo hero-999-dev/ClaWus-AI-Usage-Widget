@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import time
@@ -343,12 +344,141 @@ class Agents(Home):
         self.assertEqual(self.today('hermes'), ((18, 100, 12), {'m-1': 24, 'm-2': 2, 'm-3': 4}))
 
 
+class Organizations(Asked):
+    @staticmethod
+    def _listed(**names):
+        return {'data': [{'id': k, 'name': v} for k, v in names.items()], 'has_more': False}
+
+    def _claude(self, day='2026-12-27', names=True):
+        def costs(query):
+            row = {'starting_at': day + 'T00:00:00Z'}
+            if 'workspace_id' not in query['group_by[]']:
+                return {'has_more': False, 'data': [{**row, 'group': {'model': 'm'}, 'cost': {'amount': '1000'}}]}
+            who = lambda space, key, actor, cents: {**row, 'group': {'workspace_id': space, 'api_key_id': key, 'actor': actor}, 'cost': {'amount': cents}}
+            return {'has_more': False, 'data': [
+                who('w1', 'k1', {'type': 'user_actor', 'user_id': 'u1', 'name': 'Ada', 'email_address': 'ada@example.com'}, '600'),
+                who('w1', 'k2', {'type': 'api_actor', 'api_key_id': 'k2'}, '300'), who(None, None, None, '100')]}
+        root = '/v1/organizations/'
+        self.answers = {root + 'analytics/cost': costs, root + 'analytics/usage': {'data': [], 'has_more': False},
+                        root + 'workspaces': self._listed(w1='Shop') if names else 403,
+                        root + 'api_keys': self._listed(k1='Laptop', k2='Server') if names else 403}
+
+    def test_claude_tells_who_spent_it(self):
+        self._claude()
+        row = api_usage.read('claude', KEY, DAY)
+        self.assertEqual(api_usage.split(row, '2026-12', 'workspace'), [('Shop', 9, 0), ('', 1, 0)])
+        self.assertEqual(api_usage.split(row, '2026-12', 'key'), [('Laptop', 6, 0), ('Server', 3, 0), ('', 1, 0)])
+        self.assertEqual(api_usage.split(row, '2026-12', 'person'), [('Ada', 6, 0), ('Server', 3, 0), ('', 1, 0)])
+        self.assertEqual(api_usage.split(row, '2026-11', 'person'), [])
+        self._claude(names=False)                            # the costs do not depend on the names
+        row = api_usage.read('claude', KEY, DAY)
+        self.assertEqual(api_usage.split(row, '2026-12', 'workspace')[0], ('w1', 9, 0))
+        self.assertEqual(row['days']['2026-12-27']['cost'], 10)
+
+    def test_openai_tells_who_spent_it(self):
+        at = int(datetime(2026, 12, 27, tzinfo=timezone.utc).timestamp())
+        root = '/v1/organization/'
+
+        def costs(query):
+            amount = {'amount': {'value': 4, 'currency': 'usd'}}
+            self.assertFalse({'user_id', 'project_id'} <= set(query['group_by']))
+            one = ({'line_item': 'gpt, input'} if 'line_item' in query['group_by'] else {'user_id': 'user-1'} if 'user_id' in query['group_by']
+                   else {'project_id': 'proj_1', 'api_key_id': 'key_1'})
+            return {'has_more': False, 'data': [{'start_time': at, 'results': [{**amount, **one}]}]}
+        self.answers = {root + 'costs': costs, root + 'usage/completions': {'data': [], 'has_more': False}, root + 'projects': self._listed(proj_1='Web'),
+                        root + 'users': {'data': [{'id': 'user-1', 'name': None, 'email': 'ada@example.com'}], 'has_more': False},
+                        root + 'projects/proj_1/api_keys': self._listed(key_1='Backend')}
+        row = api_usage.read('openai', KEY, DAY)
+        self.assertEqual([api_usage.split(row, '2026-12', k) for k in ('workspace', 'key', 'person')],
+                         [[('Web', 4, 0)], [('Backend', 4, 0)], [('ada@example.com', 4, 0)]])
+
+    def test_a_wrong_key_and_missing_rights_are_told_apart(self):
+        for code, kind in ((401, 'refused'), (403, 'denied')):
+            self.answers = {'/api/v1/key': code}
+            self.store.connect('openrouter', KEY)
+            self.wait()
+            self.assertEqual((self.store.failed, self.store.data, self.ring), ({'openrouter': kind}, {}, {}))
+
+    def test_two_organizations_of_one_provider(self):
+        self.router()
+        self.store.connect('openrouter', KEY)
+        self.wait()
+        second = self.store.free('openrouter')
+        self.assertEqual(second, 'openrouter-2')
+        self.assertEqual(api_usage.title(second), 'OpenRouter 2')
+        self.store.connect(second, KEY + '-b', '  the   customer with a long name ')
+        self.wait(second)
+        self.assertEqual(api_usage.title(second, self.store.data[second], True), 'OpenRouter API (the customer wit)')
+        self.store.rename('openrouter', 'the customer wit')
+        labels = [row['label'] for row in self.store.data.values()]
+        self.assertEqual(len(set(labels)), 2)
+        self.assertLessEqual(max(map(len, labels)), 16)
+        self.store.budget(second, 7)
+        self.store.asked.clear()
+        self.store.refresh(True)
+        self.wait()
+        self.wait(second)
+        self.assertEqual((self.store.data[second]['label'], self.store.data[second]['budget'], self.store.data['openrouter'].get('budget')),
+                         (labels[1], 7, None))
+        again = api_usage.Store(self.store.path) if hasattr(self.store, 'path') else self.store
+        self.assertEqual(set(again.data), {'openrouter', second})
+        self.store.disconnect('openrouter')
+        self.assertEqual((set(self.store.data), len(self.ring)), ({second}, 1))
+        self.assertEqual(self.store.free(second), 'openrouter')
+        for i in range(3, 6):
+            self.store.data[f'openrouter-{i}'] = {'days': {}}
+        self.store.data['openrouter'] = {'days': {}}
+        self.assertIsNone(self.store.free('openrouter'))
+
+    def test_a_month_of_the_past(self):
+        today = datetime.now(timezone.utc).date()
+        self._claude(today.isoformat())
+        self.store.connect('claude', KEY)
+        self.wait('claude')
+        row = self.store.data['claude']
+        months = api_usage.months('claude', row)
+        self.assertNotIn(today.isoformat()[:7], months)
+        self.assertEqual(months, sorted(months, reverse=True))
+        self.assertGreaterEqual(min(months, default='2026-01'), '2026-01')
+        old = (today.replace(day=1) - timedelta(days=62)).isoformat()[:7]
+        if old not in months:
+            self.skipTest('the year is too young')
+        at, self.urls[:] = row['at'], []
+        self._claude(old + '-05')
+        self.store.older('claude', old)
+        self.wait('claude')
+        self.assertIn(f'starting_at={old}-01', self.urls[0].full_url)
+        row = self.store.data['claude']
+        now = api_usage.month(row, api_usage._span(old)[1], True)
+        self.assertEqual((now['cost'], row['at'], api_usage.split(row, old, 'person')[0][0]), (10, at, 'Ada'))
+        self.assertEqual(row['days'][today.isoformat()]['cost'], 10)
+        self.urls.clear()
+        self.store.older('claude', old)                      # it does not change any more
+        self.assertEqual((self.urls, self.store.busy), ([], {}))
+        other = next(k for k in months if k != old)
+        self.answers['/v1/organizations/analytics/cost'] = 403
+        self.store.older('claude', other)
+        self.wait('claude')
+        self.assertEqual((self.store.missed, self.store.failed), ({('claude', other): 'denied'}, {}))
+        self.assertNotIn(KEY, self.store.path.read_text(encoding='utf-8') if hasattr(self.store, 'path') else '')
+
+    def test_the_limit_is_not_that_of_a_past_month(self):
+        row = {'days': {'2026-11-03': {'cost': 5, 'tokens': [0, 0, 0], 'models': {}}}, 'months': {'2026-10': 8}, 'limit': 50, 'used': 3}
+        self.assertEqual(api_usage.months('openrouter', row, DAY), ['2026-11', '2026-10'])
+        now = api_usage.month(row, date(2026, 11, 30), True)
+        self.assertEqual((now['cost'], now['limit']), (5, None))
+        self.assertEqual(api_usage.month(row, date(2026, 10, 31), True)['cost'], 8)
+        self.assertEqual(api_usage.months('claude', {'days': {}}, date(2027, 1, 5))[-1], '2026-02')
+
+
 class Uninstall(unittest.TestCase):
     def test_the_uninstaller_deletes_every_key(self):
         """cmdkey refuses "/delete:name" in quotes and still ends with 0: the quotes belong to the name."""
         script = (Path(__file__).parent.parent / 'installer' / 'ClaWus.nsi').read_text(encoding='utf-8')
-        for name in api_usage.PROVIDERS:
-            self.assertIn(f'cmdkey.exe" /delete:"ClaWus API {name}"', script)
+        self.assertIn('cmdkey.exe" /delete:"ClaWus API ${NAME}"', script)
+        ends = re.findall(r'!insertmacro ForgetKey "\$\{NAME\}(.*?)"', script)
+        names = re.findall(r'!insertmacro ForgetKeys (\w+)', script)
+        self.assertEqual(sorted(name + end for name in names for end in ends), sorted(api_usage.NAMES))
 
 
 if __name__ == '__main__':

@@ -3,7 +3,8 @@
 Apart from the tokens in token_usage: those are counted from logs on this computer and may be the same use.
 The key is kept in the Windows Credential Manager, encrypted for this Windows user and only on this computer,
 never in a file, a log or an error text. Every request is a GET that only reads. What is kept (clawus-api.json beside the program): costs, token counts and model
-names per day, the balance, the limit and the user's own budget. Days are the provider's, in UTC.
+names per day, who spent it (with the names of workspaces, keys and members, where the provider tells them), the balance,
+the limit and the user's own budget. Days are the provider's, in UTC.
 """
 import base64
 import ctypes
@@ -25,12 +26,17 @@ EVERY = 3600                # seconds between two readings of a provider
 AGAIN = 300                 # and the least between two the user asks for
 KEEP_DAYS = 400
 FLOOR = 5.0                 # a balance below this gives a message, in the provider's currency
+SLOTS = 5                   # the most keys of one provider, each of another organization
 PAGES = 20                  # of one answer; more than this is not a report but a loop
 RING = 'ClaWus API '        # before the provider's name: what the key is called in the Credential Manager
 
 
 class Refused(Exception):
-    """The provider does not accept the key, or not for its costs."""
+    """The provider does not accept the key."""
+
+
+class Denied(Refused):
+    """The provider knows the key, but does not let it read this."""
 
 
 def _get(url, headers):
@@ -40,7 +46,7 @@ def _get(url, headers):
             found = json.loads(answer.read(16_000_000))
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
-            raise Refused from None
+            raise (Refused if exc.code == 401 else Denied) from None
         raise
     if not isinstance(found, dict):
         raise ValueError('not an object')
@@ -76,6 +82,60 @@ def _add(days, day, model, cost=0.0, tokens=(0, 0, 0)):
     line[1] += tokens[0] + tokens[2]
 
 
+def _named(url, headers, cursor, **params):
+    """{id: name} of what a provider lists."""
+    out, last = {}, None
+    for _ in range(PAGES):
+        found = _get(url + '?' + urlencode({**params, **({cursor: last} if last else {})}), headers)
+        out.update({str(row['id']): str(row.get('name') or row.get('email') or '')[:60] for row in found['data']})
+        last = found.get('last_id')
+        if not last or not found.get('has_more'):
+            break
+    return out
+
+
+def _extra(what, ask):
+    """Who spent it, and the names: without them the costs are still shown, so a failure is only noted."""
+    try:
+        return ask()
+    except Exception as exc:                             # its text could hold anything
+        collectors._dbg(f"api {what}: {type(exc).__name__} {getattr(exc, 'code', '')}".rstrip())
+        return {}
+
+
+def _spent(parts, day, what, who, cost):
+    """`parts`: {what: {day: {id: cost}}}. The id '' is what the provider assigns to nobody."""
+    row = parts.setdefault(what, {}).setdefault(day, {})
+    row[str(who or '')] = row.get(str(who or ''), 0.0) + cost
+
+
+def _join(days, parts):
+    """Put who spent it to the days, but only if the provider names anybody."""
+    ids = set()
+    for what, found in parts.items():
+        known = {who for row in found.values() for who in row} - {''}
+        ids |= known
+        for day, row in found.items() if known else ():
+            if day in days:
+                days[day].setdefault('by', {})[what] = row
+    return ids
+
+
+def _claude_parts(base, headers, params):
+    parts, names = {}, {}
+    params = [p for p in params if p[0] != 'group_by[]'] + [('group_by[]', k) for k in ('workspace_id', 'api_key_id', 'actor')]
+    for page in _rows(base + 'cost', params, headers, 'page'):
+        for row in page['data']:
+            day, group, cost = row['starting_at'][:10], row['group'], _money(row['cost']['amount']) / 100
+            actor = group.get('actor') or {}
+            who = (actor.get('user_id') or actor.get('service_account_id') or actor.get('api_key_id') or
+                   ':'.join(str(actor[k]) for k in ('provider', 'subject') if actor.get(k)))
+            names[who] = str(actor.get('name') or actor.get('email_address') or '')[:60]
+            for what, one in (('workspace', group.get('workspace_id')), ('key', group.get('api_key_id')), ('person', who)):
+                _spent(parts, day, what, one, cost)
+    return parts, names
+
+
 def _claude(key, first, today):
     base = 'https://api.anthropic.com/v1/organizations/analytics/'
     headers = {'x-api-key': key, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'analytics-usage-cost-2026-08-24'}
@@ -98,17 +158,36 @@ def _claude(key, first, today):
                     written = sum(map(_count, (use.get('cache_creation') or {}).values()))
                     _add(days, day, model, tokens=(_count(use.get('uncached_input_tokens')) + written,
                                                    _count(use.get('cache_read_input_tokens')), _count(use.get('output_tokens'))))
-    return {'days': days, 'until': min(fresh, default=None)}
+    parts, names = _extra('claude parts', lambda: _claude_parts(base, headers, params)) or ({}, {})
+    if _join(days, parts):
+        admin = 'https://api.anthropic.com/v1/organizations/'
+        # a key that reads only the costs may not see these names
+        names.update(_extra('claude workspaces', lambda: _named(admin + 'workspaces', headers, 'after_id', limit=1000,
+                                                                include_archived='true', include_default='true')))
+        names.update(_extra('claude keys', lambda: _named(admin + 'api_keys', headers, 'after_id', limit=1000)))
+    return {'days': days, 'until': min(fresh, default=None), 'names': names}
+
+
+def _openai_parts(base, headers, params, groups):
+    parts = {}
+    for page in _rows(base + 'costs', params + [('group_by', field) for field in groups.values()], headers, 'page'):
+        for bucket in page['data']:
+            day = datetime.fromtimestamp(bucket['start_time'], timezone.utc).date().isoformat()
+            for row in bucket['results']:
+                for what, field in groups.items():
+                    _spent(parts, day, what, row.get(field), _money(row['amount']['value']))
+    return parts
 
 
 def _openai(key, first, today):
     base = 'https://api.openai.com/v1/organization/'
     headers = {'Authorization': f'Bearer {key}'}
     start = int(datetime(first.year, first.month, first.day, tzinfo=timezone.utc).timestamp())
-    days = {}
+    days, params = {}, [('start_time', start), ('bucket_width', '1d'), ('limit', 31)]
+    if today < datetime.now(timezone.utc).date():        # a month of the past
+        params.append(('end_time', start + 86400 * ((today - first).days + 1)))
     for what, group in (('costs', 'line_item'), ('usage/completions', 'model')):
-        params = [('start_time', start), ('bucket_width', '1d'), ('limit', 31), ('group_by', group)]
-        for page in _rows(base + what, params, headers, 'page'):
+        for page in _rows(base + what, params + [('group_by', group)], headers, 'page'):
             for bucket in page['data']:
                 day = datetime.fromtimestamp(bucket['start_time'], timezone.utc).date().isoformat()
                 for row in bucket['results']:
@@ -121,7 +200,17 @@ def _openai(key, first, today):
                         cached = min(_count(row.get('input_cached_tokens')), _count(row.get('input_tokens')))
                         _add(days, day, row.get('model'), tokens=(_count(row.get('input_tokens')) - cached, cached,
                                                                   _count(row.get('output_tokens'))))
-    return {'days': days}
+    # OpenAI does not take the member together with the project
+    parts = {**_extra('openai projects', lambda: _openai_parts(base, headers, params, {'workspace': 'project_id', 'key': 'api_key_id'})),
+             **_extra('openai members', lambda: _openai_parts(base, headers, params, {'person': 'user_id'}))}
+    names = {}
+    if _join(days, parts):
+        names.update(_extra('openai projects', lambda: _named(base + 'projects', headers, 'after', limit=100, include_archived='true')))
+        names.update(_extra('openai users', lambda: _named(base + 'users', headers, 'after', limit=100)))
+        used = {who for row in parts.get('workspace', {}).values() for who in row if re.fullmatch(r'[\w-]{1,80}', who)}
+        for project in sorted(used)[:PAGES]:             # its keys are listed only one project at a time
+            names.update(_extra('openai keys', lambda: _named(f'{base}projects/{project}/api_keys', headers, 'after', limit=100)))
+    return {'days': days, 'names': names}
 
 
 def _openrouter(key, first, today):
@@ -239,10 +328,48 @@ PROVIDERS = {'claude': ('Claude', _claude, 'https://platform.claude.com/settings
              'xai': ('xAI', _xai, 'https://console.x.ai')}
 
 
+# every name a connected key can have: the provider's for its first one, "claude-2" to "claude-5" for further organizations
+NAMES = tuple(k if i == 1 else f'{k}-{i}' for k in PROVIDERS for i in range(1, SLOTS + 1))
+HISTORY = ('claude', 'openai', 'together')               # these tell the months before the key was connected, too
+
+
+def base(name):
+    """The provider of a connected key: "claude" of "claude-2"."""
+    return name if name in PROVIDERS else re.sub(r'-[2-9]$', '', name)
+
+
+def title(name, row=None, api=False):
+    """What the user sees: "Claude", "Claude (work)" with the name they gave it, or "Claude 2"."""
+    text, label = PROVIDERS[base(name)][0], (row or {}).get('label')
+    if api:
+        text = text.removesuffix(' AI') + ' API'
+    return f'{text} ({label})' if label else text if name == base(name) else f"{text} {name.rpartition('-')[2]}"
+
+
 def read(name, key, today=None):
     """The last 30 days, from the first day of the month at least. Claude and OpenAI allow 31 days at once."""
     today = today or datetime.now(timezone.utc).date()
-    return PROVIDERS[name][1](key, today - timedelta(days=30), today)
+    return PROVIDERS[base(name)][1](key, today - timedelta(days=30), today)
+
+
+def _span(this):
+    """The first and the last day of a month such as "2026-11"."""
+    first = date.fromisoformat(this + '-01')
+    return first, (first + timedelta(days=31)).replace(day=1) - timedelta(days=1)
+
+
+def months(name, row, today=None):
+    """The earlier months there are numbers for, the newest first: those that were kept, and those the provider still tells."""
+    today = today or datetime.now(timezone.utc).date()
+    found = {k[:7] for k in row['days']} | set(row.get('months') or ())
+    if base(name) in HISTORY:
+        first = today
+        for _ in range(11):
+            first = (first.replace(day=1) - timedelta(days=1)).replace(day=1)
+            # Claude tells 365 days, and none before 2026
+            if (today - first).days <= 364 and (base(name) != 'claude' or first.year >= 2026):
+                found.add(first.isoformat()[:7])
+    return sorted((k for k in found if k < today.isoformat()[:7]), reverse=True)
 
 
 def _ring():
@@ -286,12 +413,13 @@ class Store:
         self.path = Path(path or Path(collectors._app_dir()) / 'clawus-api.json')
         self.version = 0
         self.busy = {}              # {name: the reading that counts}; an older one is dropped
-        self.failed = {}            # {name: 'refused' | 'offline' | 'failed' | 'store'}
-        self.asked = {}
+        self.failed = {}            # {name: 'refused' | 'denied' | 'offline' | 'failed' | 'store'}
+        self.missed = {}            # {(name, month): the same}, for a month of the past
+        self.asked = {}             # {name or (name, month): when}
         self._lock = threading.RLock()
         try:
             found = json.loads(self.path.read_text(encoding='utf-8'))
-            self.data = {k: v for k, v in found.items() if k in PROVIDERS and isinstance(v, dict) and isinstance(v.get('days'), dict)}
+            self.data = {k: v for k, v in found.items() if (k in NAMES or k in PROVIDERS) and isinstance(v, dict) and isinstance(v.get('days'), dict)}
         except (OSError, ValueError, AttributeError):
             self.data = {}
 
@@ -304,14 +432,39 @@ class Store:
             collectors._dbg(f'api: not saved: {type(exc).__name__}')
         self.version += 1
 
-    def connect(self, name, key):
-        """Try the key; it is kept only when the provider answers it."""
+    def connect(self, name, key, label=''):
+        """Try the key; it is kept only when the provider answers it. `label`: the user's name for this organization."""
         key = key.strip()
         if not 16 <= len(key) <= 500 or not key.isascii() or not key.isprintable() or ' ' in key:
             self.failed[name] = 'refused'
             self.version += 1
         else:
-            self._start(name, key)
+            self._start(name, key, label=label)
+
+    def free(self, name):
+        """The next unused name for another key of the same provider, or None."""
+        return next((k for k in NAMES if base(k) == base(name) and k not in self.data), None)
+
+    def _label(self, name, label):
+        """Two organizations of one provider are never called the same."""
+        label = ' '.join(label.split())[:16]
+        others = {row.get('label') for k, row in self.data.items() if k != name and base(k) == base(name)}
+        return next((text for text in (label, *(f'{label[:14]} {i}' for i in range(2, SLOTS + 1))) if text not in others), None) if label else None
+
+    def rename(self, name, label):
+        with self._lock:
+            self.data[name]['label'] = self._label(name, label)
+            self._save()
+
+    def older(self, name, this):
+        """Ask for a month of the past, in the background. Its costs can still change in the week after it."""
+        row, now = self.data.get(name), time.time()
+        if not row or name in self.busy or base(name) not in HISTORY or this not in months(name, row):
+            return
+        at = (row.get('read') or {}).get(this) or 0
+        end = datetime(*_span(this)[1].timetuple()[:3], tzinfo=timezone.utc).timestamp()
+        if at < end + 9 * 86400 and not 0 <= now - at < EVERY and not 0 <= now - self.asked.get((name, this), 0) < AGAIN:
+            self._start(name, this=this)
 
     def refresh(self, asked=False):
         """Ask the connected providers whose reading is old, in the background."""
@@ -321,19 +474,20 @@ class Store:
             if name not in self.busy and not 0 <= now - last < (AGAIN if asked else EVERY):
                 self._start(name)
 
-    def _start(self, name, key=None):
+    def _start(self, name, key=None, label='', this=None):
         with self._lock:
             mark = self.busy[name] = object()
-            self.asked[name] = time.time()
+            self.asked[(name, this) if this else name] = time.time()
             self.version += 1
-        threading.Thread(target=self._read, args=(name, key, mark), daemon=True).start()
+        threading.Thread(target=self._read, args=(name, key, mark, label, this), daemon=True).start()
 
-    def _read(self, name, key, mark):
+    def _read(self, name, key, mark, label='', this=None):
         found, wrong = None, None
         try:
-            found = read(name, key or unseal(name, _ring().get_password(RING + name, name) or self._no_key()))
-        except Refused:
-            wrong = 'refused'
+            secret = key or unseal(name, _ring().get_password(RING + name, name) or self._no_key())
+            found = PROVIDERS[base(name)][1](secret, *_span(this)) if this else read(name, secret)
+        except Refused as exc:
+            wrong = 'denied' if isinstance(exc, Denied) else 'refused'
         except urllib.error.HTTPError as exc:
             wrong = 'failed'
             collectors._dbg(f'api {name}: HTTP {exc.code}')
@@ -352,17 +506,33 @@ class Store:
                 except Exception as exc:
                     found, wrong = None, 'store'
                     collectors._dbg(f'api {name}: key not kept: {type(exc).__name__}')
-            self.failed.pop(name, None)
+            said, slot = (self.missed, (name, this)) if this else (self.failed, name)
+            said.pop(slot, None)
             if wrong:
-                self.failed[name] = wrong
+                said[slot] = wrong
                 del self.busy[name]
                 self.version += 1
                 return
             old = {} if key else self.data.get(name, {})             # another key may be another organization
             first = (date.today() - timedelta(days=KEEP_DAYS)).isoformat()
-            own = {k: self.data.get(name, {}).get(k) for k in ('budget', 'floor')}
-            self.data[name] = {**found, 'at': time.time(), **own,
-                               'days': {k: v for k, v in {**old.get('days', {}), **found['days']}.items() if k >= first}}
+            days = dict(old.get('days', {}))
+            for day, row in found['days'].items():
+                before = days.get(day, {}).get('by')     # who spent it could not be read this time
+                days[day] = {**row, 'by': {**before, **row.get('by', {})}} if before else row
+            days = {k: v for k, v in days.items() if k >= first}
+            ids = {who for row in days.values() for part in row.get('by', {}).values() for who in part}
+            names = {**old.get('names', {}), **{k: v for k, v in (found.get('names') or {}).items() if v}}
+            kept = {'days': days, 'names': {k: v for k, v in names.items() if k in ids}}
+            if this:
+                self.data[name] = {**old, **kept, 'read': {**(old.get('read') or {}), this: time.time()}}
+            else:
+                own = {k: self.data.get(name, {}).get(k) for k in ('budget', 'floor', 'label')}
+                if key and label.strip():
+                    own['label'] = self._label(name, label)
+                sums = {**(old.get('months') or {}), **dict([found['month']] if found.get('month') else [])}
+                since = old.get('since') or min([*days, (datetime.now(timezone.utc).date() - timedelta(days=30)).isoformat()])
+                self.data[name] = {**found, 'at': time.time(), **own, **kept, 'since': since, 'read': old.get('read') or {},
+                                   'months': {k: v for k, v in sums.items() if k >= first[:7]}}
             self._save()
             del self.busy[name]
             self.version += 1
@@ -397,6 +567,8 @@ class Store:
                 self.version += 1
                 return False
             self.data.pop(name, None)
+            self.missed = {k: v for k, v in self.missed.items() if k[0] != name}
+            self.asked = {k: v for k, v in self.asked.items() if k != name and k[0] != name}
             self._save()
             return True
 
@@ -426,9 +598,22 @@ def used(row, today=None):
     return None if part is None else max(0, part)
 
 
-def month(row, today=None):
+def split(row, this, what):
+    """Who spent how much in a month, the most first: [(name, cost, 0)]. `what`: 'workspace', 'key' or 'person'.
+    '' is what the provider assigns to nobody. Empty where it tells nothing."""
+    sums, names = {}, row.get('names') or {}
+    for day, found in row['days'].items():
+        if day[:7] == this:
+            for who, cost in found.get('by', {}).get(what, {}).items():
+                sums[who] = sums.get(who, 0) + cost
+    if not any(sums):
+        return []
+    return sorted(((names.get(who) or who, cost, 0) for who, cost in sums.items() if cost), key=lambda x: (-x[1], x[0]))
+
+
+def month(row, today=None, past=False):
     """What the view shows of this month: {'cost', 'today', 'tokens', 'models': [(name, cost, tokens)], 'used', 'limit'}.
-    None is what the provider does not tell."""
+    None is what the provider does not tell. `past`: `today` is in an earlier month, for which the provider's limit says nothing."""
     today = today or datetime.now(timezone.utc).date()
     this = today.isoformat()[:7]
     days = [v for k, v in row['days'].items() if k[:7] == this]
@@ -442,12 +627,14 @@ def month(row, today=None):
     if row.get('month') and row['month'][0] == this:
         cost = max(cost or 0, row['month'][1])
         models = models or row.get('lines') or {}
+    elif this in (row.get('months') or {}):
+        cost = max(cost or 0, row['months'][this])
     out = {'cost': cost, 'today': row['days'].get(today.isoformat(), {}).get('cost'),
            'tokens': [sum(day['tokens'][i] for day in days) if daily else None for i in range(3)],
            'models': sorted(((k, *v) for k, v in models.items() if any(v)), key=lambda x: (-x[1], -x[2], x[0])),
            'used': None, 'limit': None}
     if row.get('budget') and cost is not None:           # the user's own number before the provider's
         out.update(used=cost, limit=row['budget'])
-    elif row.get('limit'):
+    elif row.get('limit') and not past:
         out.update(used=row['limit'] - row['left'], limit=row['limit'])
     return out

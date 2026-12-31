@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 2.22.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 2.23.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -441,7 +441,7 @@ def load_cfg():
         s['use'], s['parked'] = '', []
     if s['use'] not in ('', *USES):
         s['use'] = ''
-    if s['icon'] not in ('all', *SERVICES, *('api:' + k for k in api_usage.PROVIDERS)):
+    if s['icon'] not in ('all', *SERVICES, *('api:' + k for k in api_usage.NAMES)):
         s['icon'] = DEFAULTS['icon']
     for k in SERVICES:
         s['services'][k].pop('limits', None)      # estimated limits, used until 2.4.1
@@ -1082,7 +1082,7 @@ class App:
             if cfg.get('enabled') and k in SERVICES:
                 yield item(k, SERVICES[k]['name'].replace('&', '&&'))
         for k in self._icon_apis():
-            yield item(k, f'{api_usage.PROVIDERS[k[4:]][0]} API')
+            yield item(k, api_usage.title(k[4:], self._api().data.get(k[4:]), True).replace('&', '&&'))
 
     def _use_choices(self):
         """The menu of what the cards are about: the limits of subscriptions, the costs of APIs, or both."""
@@ -1214,7 +1214,7 @@ class App:
         for k in self._icon_apis():
             row = self._api().data.get(k[4:])
             if row:
-                apis.insert(0 if k == source else len(apis), f'{api_usage.PROVIDERS[k[4:]][0]} API {self._api_words(row)}')
+                apis.insert(0 if k == source else len(apis), f'{api_usage.title(k[4:], row, True)} {self._api_words(row)}')
         parts = apis + parts if source and source.startswith('api:') else parts + apis
         return f"ClaWus  |  {' · '.join(parts) if parts else tr('AI limits')}"[:127]      # Windows' limit
 
@@ -1302,7 +1302,7 @@ class App:
         if self.S['use'] == 'plans':
             return []
         store = self._api()
-        return [k for k in api_usage.PROVIDERS if k in store.data] or [''] * (self.S['use'] in ('api', 'both'))
+        return [k for k in api_usage.NAMES if k in store.data] or [''] * (self.S['use'] in ('api', 'both'))
 
     def _columns(self):
         return columns_for(len(self._shown()) + len(self._api_shown()), self._orchestra)
@@ -1695,7 +1695,11 @@ class App:
         dot = tk.Label(head, text='  ', bg=NO_READING, width=2)
         dot.pack(side='left')
         title = label(head, 10, 'text', True)
-        title.config(text=api_usage.PROVIDERS[name][0].removesuffix(' AI') + ' API' if name else 'API')
+        title.config(text=api_usage.title(name, self._api().data.get(name), True) if name else 'API')
+        if name:                         # before the title, which a long name makes wide
+            tk.Button(head, text='...', bd=0, width=3, font=(f,9,'bold'), fg=C['muted'], bg=C['card'],
+                      activebackground=C['card'], activeforeground=C['accent'], cursor='hand2',
+                      command=lambda: self._open_api(name)).pack(side='right')
         title.pack(side='left', padx=(6,4))
         if not name:
             text = label(card, 9)
@@ -1708,9 +1712,6 @@ class App:
             self._worded(lambda: self._button_text(join, tr('Connect')))
             card.bind('<Configure>', lambda e: text.config(wraplength=max(1, e.width - self._px(28))))
             return
-        tk.Button(head, text='...', bd=0, width=3, font=(f,9,'bold'), fg=C['muted'], bg=C['card'],
-                  activebackground=C['card'], activeforeground=C['accent'], cursor='hand2',
-                  command=lambda: self._open_api(name)).pack(side='right')
         sums = tk.Frame(card, bg=C['card'])
         sums.pack(fill='x', expand=True)
         what, today = label(sums), label(sums)
@@ -1731,7 +1732,7 @@ class App:
         for part in (card, head, dot, title, sums, what, today, total, row, pct, bar, limit, state):
             part.config(cursor='hand2')
             part.bind('<ButtonRelease-1>', lambda _e: self._open_api(name))
-        self._api_cards[name] = dict(dot=dot, what=what, today=today, total=total, pct=pct, bar=bar, limit=limit, state=state)
+        self._api_cards[name] = dict(dot=dot, title=title, what=what, today=today, total=total, pct=pct, bar=bar, limit=limit, state=state)
 
     _api_cards = {}
     _api_drawn = None                    # the version of the readings on the cards
@@ -1746,6 +1747,7 @@ class App:
             if not row:                                  # deleted a moment ago: the cards are built again on the way back
                 continue
             now, wrong = api_chart.brief(row, left), store.failed.get(name)
+            card['title'].config(text=api_usage.title(name, row, True))
             for key in ('what', 'total', 'today', 'limit'):
                 card[key].config(text=now[key])
             used = now['used']
@@ -2884,11 +2886,12 @@ class App:
         `told` is kept per limit and per floor, so that another one starts afresh."""
         import api_chart                                 # it draws with this module
         lines, store = [], self._api()
-        for name, (title, *_) in api_usage.PROVIDERS.items():
+        for name in api_usage.NAMES:
             row, slot = store.data.get(name), 'api:' + name
             if not row or self.S['use'] == 'plans':
                 told.pop(slot, None)
                 continue
+            title = api_usage.title(name, row, True)
             now, currency = api_usage.month(row), row.get('currency') or 'USD'
             old, mine = told.get(slot) or {}, {}
             pct, low = api_usage.used(row), api_usage.low(row)
@@ -2901,14 +2904,14 @@ class App:
                     line = tr('{}% left', round(max(0, 100 - pct))) if left else tr('{}% used', round(pct))
                     if now['limit']:
                         line += f" ({api_chart.money(now['used'], currency)} / {api_chart.money(now['limit'], currency)})"
-                    lines.append(f'{title} API: {line}')
+                    lines.append(f'{title}: {line}')
             if low is not None:
                 at = f'low {api_usage.floor(row)}'
                 news = low and old.get(at) is False
                 mine[at] = False if quiet and news else low
                 if news and not quiet:
                     held = ' + '.join(api_chart.money(*part) for part in ((row['balance'], currency), *row.get('others', ())))
-                    lines.append(f"{title} API: {tr('low balance, {}', held)}")
+                    lines.append(f"{title}: {tr('low balance, {}', held)}")
             if mine:
                 told[slot] = mine
             else:

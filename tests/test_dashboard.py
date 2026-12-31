@@ -1073,6 +1073,42 @@ class WidgetLayout(unittest.TestCase):
             a._rebuild()
             self.assertEqual(set(a._api_cards), {'deepseek'})
 
+    def test_the_api_page_of_an_organization(self):
+        a, usage = self.app, widget.api_usage
+        today = datetime.now(timezone.utc).date()
+        old = (today.replace(day=1) - timedelta(days=1)).isoformat()
+        day = lambda cost: {'cost': cost, 'tokens': [1, 2, 3], 'models': {'m': [cost, 6]}, 'by': {'person': {'u1': cost}, 'key': {'k1': cost}}}
+        row = {'days': {today.isoformat(): day(30.0), old: day(12.0)}, 'names': {'u1': 'Ada'}, 'at': time.time(), 'limit': None}
+        with patch.object(a, '_show'), patch.object(widget, 'save_cfg'), patch.object(usage.Store, 'refresh'), \
+                patch.object(usage.Store, 'older') as older, patch.object(usage.Store, '_save'), patch.object(usage.Store, 'kept', return_value=False):
+            a._api().data['openai'] = row
+            a._open_api('openai')
+            page = a._tokens.api
+            self.assertEqual(page.views, ['models', 'key', 'person'])
+            page.view_by.set('person')
+            self.assertIn('Ada', str([x.cget('text') for x in self._labels(page.models)]))
+            page.month.set(old[:7])
+            self.assertEqual((page.sums['cost'].cget('text'), page.heads['today'].cget('text')), ('$12.00', 'Per day'))
+            self.assertEqual((page.view_by.get(), len(page.days), page.days[-1].isoformat()), ('person', int(old[8:]), old))
+            page._watch()
+            older.assert_called_with('openai', old[:7])
+            self.assertEqual(page.naming.winfo_manager(), '')
+            page.more.invoke()                               # another organization
+            self.assertEqual((page.provider.get(), page.list.get(), page.month.get(), page.view_by.get()), ('openai-2', 'OpenAI 2', '', 'models'))
+            self.assertEqual((page.called.winfo_manager(), page.report.winfo_manager()), ('pack', ''))
+            a._api().data['openai-2'] = {**row, 'label': 'work'}
+            page._fill()
+            self.assertEqual((page.list.get(), page.naming.winfo_manager()), ('OpenAI (work) ✓', 'pack'))
+            page.label_now.set('shop')
+            page._save_label()
+            self.assertEqual(page.list.get(), 'OpenAI (shop) ✓')
+            a._close_tokens()
+            self.assertEqual([c['title'].cget('text') for c in a._api_cards.values()], ['OpenAI API', 'OpenAI API (shop)'])
+
+    @staticmethod
+    def _labels(w):
+        return [x for c in w.winfo_children() for x in ([c] if c.winfo_class() == 'Label' else WidgetLayout._labels(c))]
+
     def test_the_card_of_an_api_that_fails_says_so_and_keeps_its_numbers(self):
         a = self.app
         a._api().data['openai'] = self._cost()

@@ -2,6 +2,11 @@ Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop sho
 
 - The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity, Copilot CLI) and shows a card for each. **Add** brings in the others, by hand if need be.
 - Cursor: newer versions of Cursor lock their own sign-in. The card then says **Sign in required**, and one click opens Cursor's page in your browser. You can also enter the numbers by hand.
+- New in 2.23.0: the page with the API costs shows who spent them: by model, workspace or project, key or person. Claude and OpenAI tell this for an organization. The names stay on your computer.
+- New in 2.23.0: choose an earlier month on that page.
+- New in 2.23.0: connect keys of several organizations of the same provider with **+**, each with its own name, budget and card.
+- Changed in 2.23.0: a key the provider does not accept and a key without the right to read costs now give different messages.
+- The API part was tried with made-up data, not yet with real accounts: if a number looks wrong, please open an issue.
 - New in 2.22.0: the token chart estimates what your tokens would cost **At API prices**, in total and per model. A subscription does not cost that. Models without a known price are left out and counted beside the sum.
 - New in 2.22.0: a **Copilot** card with the premium requests of the month, read through GitHub's Copilot CLI. After an update click **Add** to show it. The token chart counts Copilot CLI too.
 - New in 2.22.0: **Icon colour follows** can follow a connected API, and the text of the tray icon names its costs or balance.
