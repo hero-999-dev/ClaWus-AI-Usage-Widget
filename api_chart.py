@@ -82,14 +82,14 @@ def brief(row, left=False):
     now, currency = api_usage.month(row), row.get('currency') or 'USD'
     held = row.get('balance')
     held = None if held is None else ' + '.join(money(*part) for part in ((held, currency), *row.get('others', ())))
-    used = api_usage.used(row)
+    used, low = api_usage.used(row), api_usage.low(row)
     said, today = [], ''
-    if now['cost'] is not None:
+    if now['cost'] is not None or row.get('daily', True):
         what, total = tr('This month'), money(now['cost'], currency)
         if now['today'] is not None or row.get('daily', True):
-            today = f"{tr('Today')}: {money(now['today'] or 0, currency)}"
+            today = f"{tr('Today')}: {money(now['today'], currency)}"
     elif held is not None:
-        what, total, held = tr('Balance'), held, None
+        what, total, held = tr('Low balance' if low else 'Balance'), held, None
     elif used is not None:
         what = tr('This month')
         total = tr('{}% left', round(max(0, 100 - used))) if left else tr('{} of {} used', f'{used:.0f}%', '100%')
@@ -98,7 +98,7 @@ def brief(row, left=False):
     if now['limit'] is not None:
         said.append(tr('{} of {} used', money(now['used'], currency), money(now['limit'], currency)))
     if held is not None:
-        said.append(tr('Balance: {}', held))
+        said.append(tr('Low balance: {}' if low else 'Balance: {}', held))
     until = datetime.fromtimestamp(row.get('until') or row['at'])
     return {'what': what, 'total': total, 'today': today, 'limit': ' · '.join(said), 'used': used,
             'until': tr('Data until {}', f'{language.day(until.date(), False)} {until:%H:%M}')}
@@ -457,9 +457,9 @@ class Page:
         if now['limit'] is not None:
             said.append(tr('{} of {} used', money(now['used'], currency), money(now['limit'], currency)))
             self._used = now['used'] / now['limit']
-        elif row.get('percent') is not None and not past:
-            said.append(tr('{} of {} used', f"{row['percent']:.0f}%", '100%'))
-            self._used = row['percent'] / 100
+        elif now['percent'] is not None:
+            said.append(tr('{} of {} used', f"{now['percent']:.0f}%", '100%'))
+            self._used = now['percent'] / 100
         if row.get('balance') is not None and not past:
             said.append(tr('Balance: {}', ' + '.join(money(*part) for part in ((row['balance'], currency), *row.get('others', ())))))
         self.plan.pack_forget()
@@ -467,7 +467,7 @@ class Page:
         if row.get('balance') is not None:
             self.warn.pack(anchor='w')
             self.warned.config(text=tr('Low balance warning ({}, 0 = off)', SIGNS.get(currency, currency)))
-        if now['cost'] is not None:                      # otherwise nothing a budget could be compared with
+        if now['cost'] is not None or row.get('daily', True):        # otherwise nothing a budget could be compared with
             self.plan.pack(anchor='w', pady=(self.owner._px(6) if self.warn.winfo_manager() else 0, 0))
             self.planned.config(text=tr('Monthly budget ({})', SIGNS.get(currency, currency)))
         self.limit.config(text=' · '.join(said) or ('' if now['cost'] is None or past else
@@ -501,7 +501,7 @@ class Page:
 
     def _name_models(self, found, currency, what='models'):
         nobody = tr('Unknown model') if what == 'models' else tr('Not assigned')
-        rows = [(name or nobody, cost, tokens) for name, cost, tokens in found]
+        rows = [(tr('Not broken down') if name is None else name or nobody, cost, tokens) for name, cost, tokens in found]
         if len(rows) > MODELS:
             more = rows[MODELS - 1:]
             rows[MODELS - 1:] = [(tr('{} more models' if what == 'models' else '{} more', len(more)), sum(r[1] for r in more), sum(r[2] for r in more))]
@@ -533,7 +533,8 @@ class Page:
         i = self._index()
         day = self.days[i]
         row = whole.get('days', {}).get(day.isoformat())
-        self.note.config(text=tr('{}: {}, {} tokens without cache', language.day(day, False), money(self.costs[i]),
+        self.note.config(text=tr('{}: {}, {} tokens without cache', language.day(day, False),
+                                 money(self.costs[i] if api_usage.told(whole, day) else None),
                                  number(row['tokens'][0] + row['tokens'][2] if row else 0)))
         cents = [max(0, round(cost * 100)) for cost in self.costs]
         top = max(cents)

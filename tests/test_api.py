@@ -295,6 +295,65 @@ class Words(unittest.TestCase):
                 api_chart.amount(wrong)
 
 
+class Late(unittest.TestCase):
+    """Readings that are behind: what is not told yet is never shown as nothing."""
+    NEW = date(2027, 1, 1)
+    at = staticmethod(lambda *when: datetime(*when, tzinfo=timezone.utc).timestamp())
+    cost = staticmethod(lambda cost, **by: {'cost': cost, 'tokens': [1, 2, 3], 'models': {}, **({'by': by} if by else {})})
+
+    def brief(self, row, day=None):
+        now = self.at(*(day or self.NEW).timetuple()[:3], 4)
+        class Now(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromtimestamp(now, tz)
+        with patch.object(api_usage, 'datetime', Now):
+            return api_chart.brief(row)
+
+    def test_costs_that_are_not_told_yet(self):
+        row = {'days': {'2026-12-31': self.cost(12.75)}, 'at': self.at(2027, 1, 1, 4), 'until': self.at(2027, 1, 1), 'budget': 50}
+        new = api_usage.month(row, self.NEW)
+        self.assertEqual((new['cost'], new['today'], new['tokens'], api_usage.used(row, self.NEW)), (None, None, [None] * 3, None))
+        said = self.brief(row)
+        self.assertEqual((said['what'], said['total'], said['today'], said['used']), ('This month', '–', 'Today: –', None))
+        row['days']['2027-01-01'] = self.cost(0.0)                       # told, and nothing
+        said = self.brief(row)
+        self.assertEqual((said['total'], said['today'], said['used']), ('$0.00', 'Today: $0.00', 0))
+        del row['days']['2027-01-01']
+        row['until'] = self.at(2027, 1, 3)                               # days without costs are left out
+        self.assertEqual(api_usage.month(row, date(2027, 1, 3))['cost'], 0)
+        self.assertEqual([api_usage.told(row, date(2027, 1, n)) for n in (1, 2, 3)], [True, True, False])
+
+    def test_a_limit_of_last_month_is_not_this_months(self):
+        row = {'days': {}, 'daily': False, 'month': ['2026-12', 94.0], 'limit': 100, 'left': 6, 'at': self.at(2026, 12, 31, 23)}
+        self.assertEqual(api_usage.used(row, date(2026, 12, 31)), 94)
+        self.assertIsNone(api_usage.used(row, self.NEW))
+        said = self.brief(row)
+        self.assertEqual((said['total'], said['limit'], said['used']), ('–', '', None))
+        row = {'days': {}, 'daily': False, 'percent': 94.0, 'at': self.at(2026, 12, 31, 23)}
+        self.assertEqual((api_usage.used(row, date(2026, 12, 31)), api_usage.used(row, self.NEW)), (94, None))
+
+    def test_a_limit_lasts_as_long_as_the_provider_says(self):
+        row = {'days': {}, 'limit': 10, 'left': 1, 'at': self.at(2026, 12, 31, 12)}              # a Thursday
+        for reset, same, over in (('daily', (2026, 12, 31), (2027, 1, 1)), ('weekly', (2027, 1, 3), (2027, 1, 4)),
+                                  ('monthly', (2026, 12, 31), (2027, 1, 1))):
+            row['reset'] = reset
+            self.assertEqual([api_usage.used(row, date(*day)) for day in (same, over)], [90, None], reset)
+        row['reset'] = None                                              # never starts afresh
+        self.assertEqual(api_usage.used(row, date(2027, 6, 1)), 90)
+
+    def test_a_breakdown_that_is_behind_says_so(self):
+        row = {'days': {'2027-01-01': self.cost(10.0, person={'a': 10.0}), '2027-01-02': self.cost(20.0)}, 'names': {'a': 'Ada'}}
+        self.assertEqual(api_usage.split(row, '2027-01', 'person'), [('Ada', 10.0, 0), (None, 20.0, 0)])
+        self.assertEqual(api_usage.split(row, '2027-01', 'key'), [])     # told about nobody: no list
+
+    def test_a_low_balance_is_named(self):
+        row = {'days': {}, 'daily': False, 'balance': 3.0, 'floor': 5, 'at': self.at(2027, 1, 1, 3)}
+        self.assertEqual((self.brief(row)['what'], self.brief({**row, 'balance': 6.0})['what']), ('Low balance', 'Balance'))
+        row = {**row, 'daily': True, 'days': {'2027-01-01': self.cost(1.0)}}
+        self.assertEqual(self.brief(row)['limit'], 'Low balance: $3.00')
+
+
 class Agents(Home):
     def database(self, name, *lines):
         path = self.home / name

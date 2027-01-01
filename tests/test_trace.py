@@ -1,5 +1,6 @@
 """A stop leaves a trace: errors that nothing caught, crashes, ordinary ends, and logs that stay small."""
 import ctypes
+import os
 import subprocess
 import sys
 import threading
@@ -159,6 +160,17 @@ class Size(Logs):
             seen = [int(line.split()[2]) for line in lines if line.split()[1] == name]
             self.assertEqual(seen, list(range(150 - len(seen), 150)))
         self.assertTrue(all(len(line.split()) == 3 for line in lines))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows only')
+    def test_a_line_waits_for_a_writer_that_is_slow(self):
+        with open(widget.HERE / 'clawus-debug.log', 'a+b') as f:
+            self.assertTrue(collectors._hold(f))
+            late = threading.Thread(target=collectors._dbg, args=('late',))
+            late.start()
+            time.sleep(.5)
+            self.assertEqual(log(), '')
+        late.join(5)
+        self.assertIn('late', log())
 
     def test_the_fault_file_is_cut_while_it_is_open(self):
         with open(widget.HERE / 'clawus-fault.log', 'a+b', buffering=0) as f, mock.patch.object(widget, '_fault', f):

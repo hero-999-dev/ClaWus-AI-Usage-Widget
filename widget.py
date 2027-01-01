@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 3.2.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 3.2.2 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -649,6 +649,9 @@ def _remote_windows(key, raw):
             if r.get('stale') and window:           # the last answer, under ten minutes old
                 age = (time.time() - (r.get('fetched') or 0)) / 60
                 out[slot]['note'] = f'read {max(1, round(age))}m ago'
+    if key == 'copilot' and r.get('month'):              # the same slots; the bridge exports the premium requests
+        for slot, part, label in (('h5', 'month', 'Premium'), ('week', 'chat', 'Chat'), ('month', 'code', 'Code')):
+            out[slot] = dict(r.get(part) or {'na': True, 'note': 'not reported'}, period='month', label=label)
     return out, r
 
 
@@ -717,6 +720,7 @@ def compute_service(key, cfg, now_u, now_l, remote=None):
                     continue
                 # the window reset after this snapshot: start the new one at 0
                 pct = 0.0
+                rw = dict(rw, count=rw.get('count') and (0, rw['count'][1]))
                 if used is not None:
                     used, pool = 0, (0, pool[1])
                 reset_l = _roll_reset(rw.get('period', w), reset_l, now_l)
@@ -728,7 +732,7 @@ def compute_service(key, cfg, now_u, now_l, remote=None):
             if old and not note:
                 note = collectors.read_ago((office_bridge.stamp(now_u) - seen) / 1000)
             res[w] = dict(pct=pct, used=used, limit=lim, reset_l=reset_l,
-                          money=office_bridge.budget(rw.get('money')),
+                          money=office_bridge.budget(rw.get('money')), count=rw.get('count'),
                           pool=pool, stale=guess or old, old=old, note=note)
             continue
         if svc['mode'] == 'auto':
@@ -1178,8 +1182,6 @@ class App:
         else:
             pcts = [p for k, cfg in self.S['services'].items() if cfg.get('enabled') for p in self._pcts(k)]
             pcts += [p for k in self._icon_apis() for p in self._pcts(k)]
-            if self._office:
-                pcts.extend(row['used'] for row in self._office.metrics['rows'] if row['fresh'])
         return blend_status(max(pcts), self.dc) if pcts else NO_READING
 
     def _tray_image(self):
@@ -1211,7 +1213,7 @@ class App:
                 if not (d.get('na') or d.get('stale'))
                 and d.get('pct') is not None]
         alias = 'google' if k == 'antigravity' else k
-        if self._office:
+        if self._office and pcts:                        # a card without a reading has none here either
             pcts.extend(row['used'] for row in self._office.metrics['rows']
                         if row['provider'] == alias and row['fresh'])
         return pcts
@@ -1788,7 +1790,8 @@ class App:
                 card['bar'].pack(side='left', padx=(0,4), fill='x', expand=True)
                 self._draw_bar(card['bar'], min(shown, 100), C[f'{status}_hi'])
             card['state'].config(text=api_chart.problem(wrong) if wrong else now['until'], fg=C['avoid_hi' if wrong else 'muted'])
-            card['dot'].config(bg=self.dc(status) if status else C['accent'])
+            pcts = self._pcts('api:' + name)             # a low balance too, as on the tray icon
+            card['dot'].config(bg=self.dc(status_of(max(pcts))) if pcts else C['accent'])
 
     def _api_sync(self, asked=False):
         """Renew the readings of the connected APIs, also while the popup is closed. The store asks each at most once an hour."""
@@ -2720,12 +2723,16 @@ class App:
         self._fit_height()
         self._tokens.frame.focus_force()                 # for the arrow keys and Escape
 
+    def _switched_off(self):
+        """The services and accounts without a card: their logs are not read for the token chart either."""
+        return [k for k, cfg in list(self.S['services'].items()) if not cfg.get('enabled', True)]
+
     def _chart(self):
         """The chart of this style in the present colours. Built once per style and language."""
         colors = chart_colors(self._C, self.S['cf'])
         chart = self._charts.get(self._pixel)
         if not chart:
-            self._token_store = self._token_store or token_usage.Store()
+            self._token_store = self._token_store or token_usage.Store(off=self._switched_off)
             kept = len(self._words)
             chart = token_chart.View(self, self._token_store, colors)
             del self._words[kept:]                       # a new language builds the chart again
@@ -2893,7 +2900,7 @@ class App:
             return
         self._scan_pending = False
         gen = self._scan_generation
-        store = self._token_store = self._token_store or token_usage.Store()
+        store = self._token_store = self._token_store or token_usage.Store(off=self._switched_off)
         settings = copy.deepcopy(self.S['services'])
         tz = self.S['tz_off']
         enabled = {k: v.get('enabled', True) and v.get('mode') != 'manual' for k, v in settings.items()}
@@ -3006,6 +3013,8 @@ class App:
                     if now['limit']:
                         line += f" ({api_chart.money(now['used'], currency)} / {api_chart.money(now['limit'], currency)})"
                     lines.append(f'{title}: {line}')
+            elif (at := f"used {row.get('budget') or row.get('limit')}") in old:
+                mine[at] = 0                             # a new month without costs yet: its first warning is news
             if low is not None:
                 at = f'low {api_usage.floor(row)}'
                 news = low and old.get(at) is False
@@ -3198,6 +3207,8 @@ class App:
                 keep = w in offered or d.get('pct') is not None
             elif (remote.get(w) or {}).get('pct') is not None:
                 keep = True
+            elif (remote.get(w) or {}).get('label') and d.get('note') == 'unlimited':
+                keep = True                      # Copilot's chat and completions
             else:
                 keep = w in offered and (base(key), w) != ('codex', 'month') and not (
                     w in remote and d.get('na') and d.get('note') in (None, 'not reported'))
@@ -3320,6 +3331,9 @@ class App:
                 pool, extra = d.get('pool'), ''
                 if d.get('money'):
                     base = office_dashboard.amount(d['money'], left)
+                elif d.get('count'):                     # Copilot's requests
+                    used, cap = d['count']
+                    base = f'{cap - used if left else used:.0f} / {cap:.0f}'
                 elif pool and pool[0] is not None and pool[1]:
                     included = {'used': pool[0], 'cap': pool[1], 'currency': 'USD'}
                     same = office_dashboard.same_measure(pct, included)

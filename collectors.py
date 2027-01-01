@@ -36,7 +36,7 @@ def drop_snapshot(key='claude'):
         pass
 
 
-VERSION = '3.2.0'
+VERSION = '3.2.2'
 
 
 LOG_MAX = 256 * 1024                # bytes
@@ -54,13 +54,13 @@ def shorten(f, limit, more=0):
 
 def _hold(f):
     """Keep other writers of the log `f` waiting until it is closed; the counting process writes to it too.
-    False when another one holds it for longer than a moment."""
+    False when another one holds it for longer than about a second."""
     if os.name != 'nt':
         import fcntl
         fcntl.flock(f, fcntl.LOCK_EX)
         return True
     import msvcrt
-    for _ in range(20):
+    for _ in range(100):            # a busy computer: written without the lock, a line can be cut away
         f.seek(1 << 30)             # a byte far behind the end: the text itself stays readable
         try:
             msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
@@ -1295,24 +1295,32 @@ def _copilot_live():
 
 
 def copilot_answer(result):
-    """The month's premium requests from an account.getQuota result; None when it is not one."""
+    """The quotas of an account.getQuota result: `month` the premium requests, `chat` and `code` (completions) beside
+    them. None when it is not one. Each is {pct, count, reset}, or {na, note} when it has no limit or is not reported."""
     quotas = result.get('quotaSnapshots') if isinstance(result, dict) else None
     if not isinstance(quotas, dict):
         return None
-    now, premium = time.time(), quotas.get('premium_interactions')
-    out = {'fetched': now, 'source': 'service', 'na': ['h5', 'week']}
-    if not isinstance(premium, dict):
-        return dict(out, month={'na': True, 'note': 'not reported'})
-    if premium.get('isUnlimitedEntitlement') is True or premium.get('entitlementRequests') == -1:
-        return dict(out, month={'na': True, 'note': 'unlimited'})
-    left = office_bridge.number(premium.get('remainingPercentage'))
-    if left is None:
-        return dict(out, month={'na': True, 'note': 'not reported'})
-    month = {'pct': min(100, max(0, 100 - left))}
-    reset = office_bridge.stamp(premium.get('resetDate'))
-    if reset and reset / 1000 > now + 3600:              # it can also say the present moment, which is no reset
-        month['reset'] = premium['resetDate']
-    return dict(out, month=month)
+    now = time.time()
+
+    def read(quota):
+        if not isinstance(quota, dict):
+            return {'na': True, 'note': 'not reported'}
+        if quota.get('isUnlimitedEntitlement') is True or quota.get('entitlementRequests') == -1:
+            return {'na': True, 'note': 'unlimited'}
+        left = office_bridge.number(quota.get('remainingPercentage'))
+        if left is None:
+            return {'na': True, 'note': 'not reported'}
+        out = {'pct': min(100, max(0, 100 - left))}
+        used, cap = (office_bridge.number(quota.get(k)) for k in ('usedRequests', 'entitlementRequests'))
+        if used is not None and cap and 0 <= used <= cap and abs(100 * used / cap - out['pct']) <= 2:
+            out['count'] = used, cap                     # only when it says the same as the percentage
+        reset = office_bridge.stamp(quota.get('resetDate'))
+        if reset and reset / 1000 > now + 3600:          # it can also say the present moment, which is no reset
+            out['reset'] = quota['resetDate']
+        return out
+
+    return {'fetched': now, 'source': 'service', 'na': ['h5', 'week'], 'month': read(quotas.get('premium_interactions')),
+            'chat': read(quotas.get('chat')), 'code': read(quotas.get('completions'))}
 
 
 def copilot_usage(max_age=1800):

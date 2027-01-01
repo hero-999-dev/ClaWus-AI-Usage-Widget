@@ -454,10 +454,10 @@ class View:
             named[MODELS - 1:] = [(tr('{} more models', len(more)), sum(n for _name, n in more))]
         for (cell, name, tokens, share), row in zip(self.cells, named + [None] * MODELS):      # "2 more models" has no price here
             if row:
-                part = row[1] / whole * 100
+                part = row[1] / whole * 100 if whole else None       # all of it came from the cache
                 name.config(text=row[0])
                 tokens.config(text=number(row[1]))
-                share.config(text='<1%' if part < 1 else f'{min(part, 99) if len(named) > 1 else part:.0f}%')
+                share.config(text='–' if part is None else '<1%' if part < 1 else f'{min(part, 99) if len(named) > 1 else part:.0f}%')
                 if row[0] in costs:
                     share.config(text=f"{share['text']} · {self._dollars(costs[row[0]])}")
                 cell.grid()

@@ -111,6 +111,8 @@ class Gap(unittest.TestCase):
         self.assertEqual(answer(remainingPercentage=-20), {'pct': 100})
         self.assertEqual(answer(entitlementRequests=-1)['note'], 'unlimited')
         self.assertEqual(answer()['note'], 'not reported')
+        self.assertEqual(answer(remainingPercentage=75, entitlementRequests=200, usedRequests=50), {'pct': 25, 'count': (50, 200)})
+        self.assertEqual(answer(remainingPercentage=75, entitlementRequests=200, usedRequests=0), {'pct': 25})      # they disagree
         self.assertIsNone(collectors.copilot_answer(None))
 
     def test_the_scan_carries_it_to_the_card(self):

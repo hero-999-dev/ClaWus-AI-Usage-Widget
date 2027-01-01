@@ -178,6 +178,9 @@ class WidgetLayout(unittest.TestCase):
         for style in ('Classic', 'Pixel'):
             a.S['style'] = style
             a._rebuild()
+            a._usage = {}                        # a card without a reading: its row in the panel does not count
+            self.assertEqual((a._pcts('antigravity'), a._icon_color()), ([], widget.NO_READING))
+            a._usage = {'antigravity': {'week': {'pct': 40}}}
             self.assertEqual(set(a._cards), {'claude','codex','antigravity','cursor','mistral'})
             self.assertIn('GLM uses Mistral', a._office.hosts.cget('text'))
             self.assertIn('Grok uses Cursor', a._office.hosts.cget('text'))
@@ -292,6 +295,28 @@ class WidgetLayout(unittest.TestCase):
         self.read({'cursor_remote': {'fetched': datetime.now(timezone.utc).replace(tzinfo=None), 'month': {'pct': 51}}})
         self.assertFalse(frame.winfo_manager())
         self.assertTrue(any(rows()))
+
+    def test_copilot_names_its_three_quotas(self):
+        a = self.app
+        self.addCleanup(a._meta.clear)
+        self.addCleanup(a.S.update, show=a.S.get('show', 'used'))
+        a.S['services']['copilot']['enabled'] = True
+        a._relayout()
+        free = {'isUnlimitedEntitlement': True, 'remainingPercentage': 100}
+        def read(**quotas):
+            self.read({'copilot_remote': widget.collectors.copilot_answer({'quotaSnapshots': quotas})})
+            rows = a._cards['copilot']['rows']
+            return [tuple(rows[w][part].cget('text') for part in ('lab', 'pct', 'info')) for w, _ in a._windows('copilot')]
+        premium = {'entitlementRequests': 200, 'usedRequests': 50, 'remainingPercentage': 75}
+        a.S['show'] = 'used'
+        self.assertEqual(read(premium_interactions=premium, chat=free, completions=free),
+                         [('Premium', '25%', '50 / 200'), ('Chat', '—', 'unlimited'), ('Code', '—', 'unlimited')])
+        a.S['show'] = 'left'
+        self.assertEqual(read(premium_interactions=premium)[0], ('Premium', '75%', '150 / 200'))
+        self.assertEqual(len(read(premium_interactions=premium)), 1)         # what is not reported gets no row
+        a.S['show'] = 'used'
+        limited = {'entitlementRequests': 2000, 'usedRequests': 500, 'remainingPercentage': 75}
+        self.assertEqual(read(premium_interactions=premium, chat=free, completions=limited)[2], ('Code', '25%', '500 / 2000'))
 
     def test_every_other_card_asks_for_its_own_program(self):
         a, login = self.app, widget.cli_login
@@ -1172,6 +1197,72 @@ class WidgetLayout(unittest.TestCase):
             a._api_job = None
             a._api_follow()
         self.assertEqual(a._api_cards['openai']['total'].cget('text'), '$2.00')
+
+    def test_the_dot_of_an_api_has_the_colour_of_the_tray_icon(self):
+        a, usage = self.app, widget.api_usage
+        row = {'days': {}, 'daily': False, 'balance': 6.0, 'floor': 5, 'at': time.time()}
+        with patch.object(usage.Store, 'refresh'):
+            a._api().data['deepseek'] = row
+            a.S['icon'] = 'api:deepseek'
+            a._relayout()
+            for held, status in ((6.0, 'best'), (3.0, 'avoid')):
+                row['balance'] = held
+                a._refresh_apis()
+                card = a._api_cards['deepseek']
+                self.assertEqual(card['dot'].cget('bg').lower(), a._icon_color().lower())
+                self.assertEqual(card['dot'].cget('bg').lower(), a.dc(status).lower())
+            self.assertEqual(card['what'].cget('text'), 'Low balance')
+
+    def test_the_first_warning_of_a_new_month_is_given(self):
+        a, usage = self.app, widget.api_usage
+        today = datetime.now(timezone.utc).date()
+        old = (today.replace(day=1) - timedelta(days=1)).isoformat()
+        day = lambda cost: {'cost': cost, 'tokens': [0, 0, 0], 'models': {}}
+        row = a._api().data['together'] = {'days': {old: day(48.0)}, 'budget': 50, 'at': time.time(), 'until': 1.0}
+        told = {'api:together': {'used 50': 95}}                         # last month's warning
+        self.assertEqual(a._api_news(told, False, False), [])
+        self.assertEqual(told, {'api:together': {'used 50': 0}})
+        row['days'][today.isoformat()] = day(49.0)
+        self.assertEqual(len(a._api_news(told, False, False)), 1)
+        self.assertEqual(a._api_news(told, False, False), [])
+
+    def test_the_api_page_of_a_month_without_costs_yet(self):
+        a, usage = self.app, widget.api_usage
+        today = datetime.now(timezone.utc).date()
+        old = (today.replace(day=1) - timedelta(days=1)).isoformat()
+        row = {'days': {old: {'cost': 9.0, 'tokens': [1, 2, 3], 'models': {}}}, 'budget': 50, 'at': time.time(), 'until': 1.0}
+        with patch.object(a, '_show'), patch.object(widget, 'save_cfg'), patch.object(usage.Store, 'refresh'), \
+                patch.object(usage.Store, 'kept', return_value=False):
+            a._api().data['together'] = row
+            a._open_api('together')
+            page = a._tokens.api
+            self.assertEqual([page.sums[k].cget('text') for k in ('cost', 'today', 'input')], ['–'] * 3)
+            self.assertEqual(page.plan.winfo_manager(), 'pack')          # the budget can be changed all the same
+            page._day = today
+            page.draw()
+            self.assertIn(': –, ', page.note.cget('text'))
+            page._name_models([('Ada', 2.0, 0), (None, 3.0, 0)], 'USD', 'person')
+            self.assertEqual([cell[1].cget('text') for cell in page.cells[:2]], ['Ada', 'Not broken down'])
+
+    def test_the_services_that_are_off_are_not_counted(self):
+        a = self.app
+        for key, cfg in a.S['services'].items():
+            cfg['enabled'] = key != 'claude'
+        a._token_store, a._charts = None, {}
+        a._chart()
+        self.assertEqual(a._token_store.off(), ['claude'])
+
+    def test_a_model_that_only_read_from_the_cache(self):
+        a, today = self.app, date.today().isoformat()
+        store = a._token_store = widget.token_usage.Store(self.path)
+        store.start = a._show = lambda: None
+        store.days[today] = {'codex': (0, 800, 0)}
+        store.models[today] = {'codex': {'gpt-6.2-sol': 0}}
+        store.costs[today] = {'codex': {'gpt-6.2-sol': 1.5}}
+        a._charts, a._token_view = {}, ('codex', '7')
+        a._open_tokens()
+        cells = [[t.cget('text') for t in cell[1:]] for cell in a._tokens.cells if cell[0].winfo_manager()]
+        self.assertEqual(cells, [['gpt-6.2-sol', '0', '– · ≈ $1.50']])
 
     def test_the_choice_of_cards(self):
         a = self.app

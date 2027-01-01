@@ -159,6 +159,72 @@ class Counts(Home):
         os.utime(self.put(path, old + record('r2', 10, 0, 10)), (time.time() + 2,) * 2)
         self.assertEqual(self.today('codex'), (60, 40, 20))
 
+    def test_a_codex_record_takes_the_place_of_one_event_only(self):
+        path, earlier = '.codex/sessions/a.jsonl', json.loads(event(100, 90, 40, 10))
+        earlier['timestamp'] = stamp(NOW - timedelta(seconds=10))
+        old = json.dumps(earlier) + '\n' + event(200, 90, 40, 10)           # two answers with the same counts
+        self.put(path, old)
+        self.assertEqual(self.today('codex'), (100, 80, 20))
+        for n in (2, 4):                                                 # the second time it is read from its start again
+            os.utime(self.put(path, old + record('r2', 90, 40, 10)), (time.time() + n,) * 2)
+            self.assertEqual(self.today('codex'), (100, 80, 20))
+
+    def test_another_log_with_the_same_end_is_read(self):
+        def log(key, *more):
+            line = json.loads(claude(key, 10, 5))
+            line['message']['content'] = 'x' * 400                       # the last 300 bytes are always the same
+            return json.dumps(line) + '\n' + ''.join(more)
+        for n, (text, want) in enumerate(((log('m1'), (20, 0, 5)), (log('m2'), (40, 0, 10)),
+                                          (log('m3', claude('m4', 10, 5)), (80, 0, 20)))):
+            os.utime(self.put(self.LOG, text), (time.time() + 2 * n,) * 2)
+            self.assertEqual(self.today(), want)
+
+    def test_a_fingerprint_of_an_older_version_is_still_good(self):
+        text = ''.join(claude(f'm{n}', 1, 1) for n in range(5))
+        path = self.put(self.LOG, text)
+        new = self.store._tail
+        with patch.object(token_usage.Counter, '_tail', staticmethod(lambda f, end: new(f, end, 0))):
+            self.today()
+        os.utime(self.put(self.LOG, text + claude('m9', 1, 1)), (time.time() + 2,) * 2)
+        starts, real = [], self.store._lines
+        with patch.object(self.store, '_lines', side_effect=lambda *a: starts.append(a[3]) or real(*a)):
+            self.assertEqual(self.today(), (66, 0, 6))
+        self.assertEqual(starts, [len(text)])                            # not read from its start again
+
+    def test_logs_of_a_service_that_is_switched_off_are_not_opened(self):
+        work = self.home / 'work'
+        self.put(self.LOG, claude('m1', 1, 1))
+        self.put('work/projects/p/b.jsonl', claude('m2', 1, 1))
+        self.put('.codex/sessions/a.jsonl', event(100, 90, 40, 10))
+        with patch.dict(collectors.ACCOUNTS, {'claude-2': str(work)}, clear=True):
+            def read(*off):
+                with patch.dict(os.environ, token_usage.share_accounts(off)):
+                    return [service for service, *_rest in token_usage._files(0)], self.today(), self.today('codex')
+            self.assertEqual(read('claude', 'claude-2', 'codex'), ([], None, None))
+            self.assertEqual(read('claude', 'codex'), (['claude'], (11, 0, 1), None))        # the other account
+            self.assertEqual(read('claude', 'claude-2')[1:], ((11, 0, 1), (50, 40, 10)))     # what was counted stays
+            self.assertEqual(read()[1], (22, 0, 2))                      # on again: caught up
+            with patch.dict(os.environ, token_usage.share_accounts(['claude'])):
+                self.assertFalse(token_usage._whole_off('claude'))
+            with patch.dict(os.environ, token_usage.share_accounts(['claude', 'claude-2'])):
+                self.assertTrue(token_usage._whole_off('claude'))
+
+    def test_a_count_stops_when_a_service_is_switched_off(self):
+        off, asked = [], []
+        def command(_path):
+            asked.append(1)
+            return [sys.executable, '-c', 'import time; time.sleep(60)' if len(asked) == 1 else '']
+        store = token_usage.Store(self.home / 'own.db', lambda: off)
+        began = time.time()
+        with patch.object(token_usage, 'command', command):
+            store.start()
+            while not asked:
+                time.sleep(.01)
+            off.append('claude')
+            while store.progress is not None and time.time() < began + 50:
+                time.sleep(.02)
+        self.assertEqual((len(asked), store.failed, store.progress), (2, False, None))
+
     def test_days_are_those_of_this_computer(self):
         here = datetime.now().astimezone().replace(hour=0, minute=5, second=0, microsecond=0) - timedelta(days=2)
         self.put(self.LOG, claude('m1', 1, 1, at=here.astimezone(timezone.utc))

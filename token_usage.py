@@ -141,15 +141,27 @@ def _bases():
 
 
 def _folders():
-    """(service, folder with its logs) of every account. The counting process is told the additional ones by share_accounts()."""
-    bases = _bases()
+    """(service, folder with its logs) of every account. The counting process is told the additional ones by share_accounts(),
+    and the services and accounts that are switched off: their logs are not opened."""
+    bases, off = _bases(), _off()
     more = collectors.ACCOUNTS or json.loads(os.environ.get('CLAWUS_ACCOUNTS') or '{}')
-    return list(dict.fromkeys([*bases.items(), *((collectors.base(key), Path(folder) / bases[collectors.base(key)].name)
-                                                 for key, folder in dict(more).items())]))
+    return list(dict.fromkeys([*((key, path) for key, path in bases.items() if key not in off),
+                               *((collectors.base(key), Path(folder) / bases[collectors.base(key)].name)
+                                 for key, folder in dict(more).items() if key not in off)]))
 
 
-def share_accounts():
-    return {**os.environ, 'CLAWUS_ACCOUNTS': json.dumps(collectors.ACCOUNTS)}
+def _off():
+    return set(json.loads(os.environ.get('CLAWUS_OFF') or '[]'))
+
+
+def _whole_off(service):
+    """Whether a service is switched off with all its accounts."""
+    more = collectors.ACCOUNTS or json.loads(os.environ.get('CLAWUS_ACCOUNTS') or '{}')
+    return {service, *(key for key in more if collectors.base(key) == service)} <= _off()
+
+
+def share_accounts(off=()):
+    return {**os.environ, 'CLAWUS_ACCOUNTS': json.dumps(collectors.ACCOUNTS), 'CLAWUS_OFF': json.dumps(sorted(off))}
 
 
 def _ledgers():
@@ -224,8 +236,9 @@ def command(path):
 class Store:
     """What ClaWus shows: the result the counting process has written so far."""
 
-    def __init__(self, path=None):
+    def __init__(self, path=None, off=tuple):
         self.path = path
+        self.off = off              # gives the services and accounts that are switched off now
         self.days = {}              # {'2026-12-25': {'claude': (input, cache, output)}}
         self.hours = {}             # the same per hour, {'2026-12-25T14:00:00': ...}
         self.models = {}            # {'2026-12-25': {'claude': {model: input + output}}}, only the answers whose log names it
@@ -247,17 +260,10 @@ class Store:
         try:
             path = Path(self.path or db_path())
             self._look(path)                            # the last result, until there is a newer one
-            self.progress = 0
-            proc = subprocess.Popen(command(path), env=share_accounts(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-                                    | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0))
-            while True:
-                try:
-                    code = proc.wait(.5)
-                except subprocess.TimeoutExpired:
-                    self._look(path)
-                    continue
-                break
+            code = None
+            while code is None:
+                self.progress = 0
+                code = self._count(path)
             self._look(path)
             self.failed = code != 0
             if not self.failed:
@@ -268,6 +274,23 @@ class Store:
         finally:
             self.progress = None
             self._lock.release()
+
+    def _count(self, path):
+        """One counting process: its exit code, or None when a service was switched off meanwhile. It is stopped
+        then, so that it reads no more of that service; the next one goes on where it was."""
+        off = set(self.off())
+        proc = subprocess.Popen(command(path), env=share_accounts(off), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                                | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0))
+        while True:
+            try:
+                return proc.wait(.5)
+            except subprocess.TimeoutExpired:
+                self._look(path)
+            if set(self.off()) - off:
+                proc.terminate()
+                proc.wait()
+                return None
 
     def _look(self, path):
         if not path.is_file():
@@ -404,9 +427,10 @@ class Counter:
             total = sum(max(1, size - (old[0] if old and size >= old[0] else 0)) for _s, _p, size, _c, old in todo) or 1
             done, shown = 0, time.monotonic()
             for (service, path, size, changed, old), opened in self._ahead(todo):
-                start = old[0] if old and size >= old[0] else 0
+                # written again without growing: another log of the same size. What was counted does not count twice
+                start = old[0] if old and size > old[0] else 0
                 file = opened.result()               # None: gone, locked, or a session of Vibe
-                if start and file and old[3] is not None and old[3] != self._tail(file, start):
+                if start and file and old[3] is not None and old[3] not in (self._tail(file, start), self._tail(file, start, 0)):
                     start = 0                        # another log under the same name
                 state = dict(id=_hash(str(path)), file=file, records=bool(old and old[2] and start),
                              model=old[4] if old and start else None)
@@ -468,11 +492,14 @@ class Counter:
                 db.execute('INSERT OR IGNORE INTO names SELECT id, ? FROM answers WHERE service=? AND file=?', (model, service, file))
 
     @staticmethod
-    def _tail(f, end):
-        """A fingerprint of the last part that was read, to tell a longer log from another one."""
+    def _tail(f, end, head=300):
+        """A fingerprint of the first and the last part that was read, to tell a longer log from another one.
+        head=0: as versions before 3.2.2 saved it."""
         try:
+            f.seek(0)
+            first = f.read(min(end, head))
             f.seek(max(0, end - 300))
-            return int.from_bytes(hashlib.blake2b(f.read(min(end, 300)), digest_size=8).digest(), 'big', signed=True)
+            return int.from_bytes(hashlib.blake2b(first + f.read(min(end, 300)), digest_size=8).digest(), 'big', signed=True)
         except OSError:
             return None
 
@@ -571,14 +598,18 @@ class Counter:
                 self._add(db, service, one, state['id'], since)
             return
         if answer and state['records'] and not before and answer[1] is not None:
-            # Records from here on. Only the event of this same answer goes; earlier answers have no record.
-            db.execute('DELETE FROM answers WHERE file=? AND service=? AND input=? AND cache=? AND output=?'
-                       ' AND abs(at-?)<=60', (state['id'], service, *answer[2:5], int(_epoch(answer[1]))))
+            # Records from here on. Only the event of this same answer goes, the nearest one with its counts:
+            # earlier answers have no record, and one of them can have the same counts.
+            at = int(_epoch(answer[1]))
+            db.execute('DELETE FROM answers WHERE id=(SELECT id FROM answers WHERE file=? AND service=? AND input=? AND cache=?'
+                       ' AND output=? AND abs(at-?)<=60 AND id<>? ORDER BY abs(at-?) LIMIT 1)',
+                       (state['id'], service, *answer[2:5], at, _hash(answer[0]), at))
         if answer:
             self._add(db, service, answer, state['id'], since)
 
     def _orchestra(self, db, since):
         """The finished calls whose numbers the service itself reported; Orchestra's estimates are left out."""
+        off = {service for service in ORCHESTRA.values() if _whole_off(service)}
         for path in _ledgers():
             if not path.is_file():
                 continue
@@ -595,7 +626,7 @@ class Counter:
                 collectors._dbg(f'orchestra tokens failed: {type(exc).__name__}')
                 continue
             for key, pool, at, given, cached, out, model in calls:
-                if pool in ORCHESTRA and _count(at):
+                if pool in ORCHESTRA and ORCHESTRA[pool] not in off and _count(at):
                     counts = _openai(dict(input_tokens=given, cached_input_tokens=cached, output_tokens=out))
                     self._add(db, ORCHESTRA[pool], (f'orchestra:{key}', at / 1000, *counts, _model(model)), _hash(str(path)), since)
 

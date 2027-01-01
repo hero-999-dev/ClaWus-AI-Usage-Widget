@@ -295,6 +295,12 @@ TEXT = {
          "Crediti",
          "Kredyty",
          "Crédito"),
+    "Premium":
+        ("Premium", "Premium", "Premium", "Premium", "Premium", "Premium", "Premium"),
+    "Chat":
+        ("Sohbet", "Chat", "Chat", "Chat", "Chat", "Czat", "Chat"),
+    "Code":
+        ("Kod", "Code", "Código", "Code", "Codice", "Kod", "Código"),
     "Total":
         ("Toplam",
          "Gesamt",
@@ -833,6 +839,30 @@ TEXT = {
          "Persone",
          "Osoby",
          "Pessoas"),
+    "Not broken down":
+        ("Dağılımı bilinmiyor",
+         "Nicht aufgeschlüsselt",
+         "Sin desglose",
+         "Non détaillé",
+         "Senza dettaglio",
+         "Bez podziału",
+         "Sem detalhamento"),
+    "Low balance":
+        ("Bakiye azaldı",
+         "Wenig Guthaben",
+         "Saldo bajo",
+         "Solde bas",
+         "Saldo basso",
+         "Niskie saldo",
+         "Saldo baixo"),
+    "Low balance: {}":
+        ("Bakiye azaldı: {}",
+         "Wenig Guthaben: {}",
+         "Saldo bajo: {}",
+         "Solde bas : {}",
+         "Saldo basso: {}",
+         "Niskie saldo: {}",
+         "Saldo baixo: {}"),
     "Not assigned":
         ("Atanmamış",
          "Nicht zugeordnet",

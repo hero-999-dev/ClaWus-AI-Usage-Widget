@@ -597,16 +597,37 @@ def low(row):
     return all(held < floor(row) for held in (row['balance'], *(part[0] for part in row.get('others', ()))))
 
 
+def told(row, day):
+    """Whether the provider has told about a day, so that no costs means none: it is in the days, or it was over
+    when the reading ends. Without an end, the day before the reading can still be missing."""
+    until = row.get('until') or (row.get('at') or 0) - 86400
+    return day.isoformat() in row['days'] or datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp() + 86400 <= until
+
+
+def _holds(row, today):
+    """Whether the limit that was read is still the one of today: a new month, week or day starts it afresh."""
+    if not row.get('at'):
+        return True
+    read, span = datetime.fromtimestamp(row['at'], timezone.utc).date(), row.get('reset')
+    if not row.get('daily', True):                       # these tell about a month
+        if row.get('month'):
+            return row['month'][0] == today.isoformat()[:7]
+        span = 'monthly'
+    return {'daily': read == today, 'weekly': read.isocalendar()[:2] == today.isocalendar()[:2],
+            'monthly': (read.year, read.month) == (today.year, today.month)}.get(span, True)
+
+
 def used(row, today=None):
     """How much of the budget or the limit is used, in percent. None when there is none."""
     now = month(row, today)
-    part = now['used'] / now['limit'] * 100 if now['limit'] else row.get('percent')
+    part = now['used'] / now['limit'] * 100 if now['limit'] else now['percent']
     return None if part is None else max(0, part)
 
 
 def split(row, this, what):
     """Who spent how much in a month, the most first: [(name, cost, 0)]. `what`: 'workspace', 'key' or 'person'.
-    '' is what the provider assigns to nobody. Empty where it tells nothing."""
+    '' is what the provider assigns to nobody, None (the last) what the costs hold beyond this: the breakdown is
+    asked for apart and can be older. Empty where it tells nothing."""
     sums, names = {}, row.get('names') or {}
     for day, found in row['days'].items():
         if day[:7] == this:
@@ -614,11 +635,14 @@ def split(row, this, what):
                 sums[who] = sums.get(who, 0) + cost
     if not any(sums):
         return []
-    return sorted(((names.get(who) or who, cost, 0) for who, cost in sums.items() if cost), key=lambda x: (-x[1], x[0]))
+    found = sorted(((names.get(who) or who, cost, 0) for who, cost in sums.items() if cost), key=lambda x: (-x[1], x[0]))
+    rest = sum(v['cost'] for k, v in row['days'].items() if k[:7] == this) - sum(sums.values())
+    return found + [(None, rest, 0)] * (rest >= .005)
 
 
 def month(row, today=None, past=False):
-    """What the view shows of this month: {'cost', 'today', 'tokens', 'models': [(name, cost, tokens)], 'used', 'limit'}.
+    """What the view shows of this month: {'cost', 'today', 'tokens', 'models': [(name, cost, tokens)], 'used', 'limit',
+    'percent'}.
     None is what the provider does not tell. `past`: `today` is in an earlier month, for which the provider's limit says nothing."""
     today = today or datetime.now(timezone.utc).date()
     this = today.isoformat()[:7]
@@ -628,7 +652,9 @@ def month(row, today=None, past=False):
         for name, (cost, tokens) in day['models'].items():
             a, b = models.get(name, (0, 0))
             models[name] = a + cost, b + tokens
-    daily = row.get('daily', True)
+    first = today.replace(day=1)
+    daily = row.get('daily', True) and bool(days or this in (row.get('read') or {}) or told(row, first)
+                                            and not (past and (row.get('since') or '') > first.isoformat()))
     cost = sum(day['cost'] for day in days) if daily else None
     if row.get('month') and row['month'][0] == this:
         cost = max(cost or 0, row['month'][1])
@@ -638,9 +664,12 @@ def month(row, today=None, past=False):
     out = {'cost': cost, 'today': row['days'].get(today.isoformat(), {}).get('cost'),
            'tokens': [sum(day['tokens'][i] for day in days) if daily else None for i in range(3)],
            'models': sorted(((k, *v) for k, v in models.items() if any(v)), key=lambda x: (-x[1], -x[2], x[0])),
-           'used': None, 'limit': None}
+           'used': None, 'limit': None, 'percent': None}
+    holds = not past and _holds(row, today)
     if row.get('budget') and cost is not None:           # the user's own number before the provider's
         out.update(used=cost, limit=row['budget'])
-    elif row.get('limit') and not past:
+    elif row.get('limit') and holds:
         out.update(used=row['limit'] - row['left'], limit=row['limit'])
+    if holds:
+        out['percent'] = row.get('percent')
     return out

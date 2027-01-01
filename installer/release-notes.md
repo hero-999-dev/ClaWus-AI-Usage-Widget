@@ -2,6 +2,12 @@ Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop sho
 
 - The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity, Copilot CLI) and shows a card for each. **Add** under **Settings** brings in the others, by hand if need be.
 - Cursor: newer versions of Cursor lock their own sign-in. The card then says **Sign in required**, and one click opens Cursor's page in your browser. You can also enter the numbers by hand.
+- Fixed in 3.2.2: API costs the provider has not reported yet show **–**, not $0.00, and a limit of last month no longer counts in the new month.
+- Fixed in 3.2.2: when you turn a card off, the logs of that service are no longer read for the token chart. What was counted before stays.
+- Fixed in 3.2.2: the tray icon and the cards agree: a card without a reading no longer colours the icon, and a low balance is red and named on the card of the API.
+- Fixed in 3.2.2: a list of costs by person or key that is behind the total says **Not broken down** for the rest.
+- Fixed in 3.2.2: the token chart opens when everything came from the cache, and no longer misses answers of Claude and Codex in two rare cases.
+- Changed in 3.2.1: the Copilot card names its three monthly quotas: **Premium** requests with their number, **Chat** and **Code** completions. What has no limit says **unlimited**.
 - New in 3.2.0: a **Settings** button to the left of the language. Everything from the row at the bottom is in there now: style, theme, colour filter, **Used** or **Left**, **Start with Windows**, **Add** and **Refresh**. The window is calmer and a little lower.
 - New in 3.1.0: several accounts of Claude or ChatGPT side by side, up to five of each. Click **Add**, then **another account**, give it a name, save, and press **Sign in** on its card. You can change the name later in the card's settings. Each account has its own limits and messages. The token chart adds the accounts of a service together.
 - Good to know: Claude Code renews a sign-in only while that account is used. The card of an account you do not use for some hours shows its last numbers until you use it again. This part was tried with made-up accounts, not yet with two real ones.
