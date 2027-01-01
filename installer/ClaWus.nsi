@@ -1,5 +1,5 @@
 ; ClaWus setup. Build:
-;   makensis /INPUTCHARSET UTF8 /DVERSION=3.3.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
+;   makensis /INPUTCHARSET UTF8 /DVERSION=3.4.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
 ; For the current user only, so no administrator rights. An update keeps settings.json.
 Unicode true
 !include MUI2.nsh
@@ -169,6 +169,9 @@ SectionEnd
 !macro ForgetAccount NUMBER
   !insertmacro ForgetCursor "${NUMBER}-"
   !insertmacro ForgetEntry "ClaWus account mistral-${NUMBER}"
+  !insertmacro ForgetEntry "ClaWus account glm-${NUMBER}"
+  !insertmacro ForgetEntry "ClaWus account kimi-${NUMBER}"
+  !insertmacro ForgetEntry "ClaWus account minimax-${NUMBER}"
 !macroend
 
 Section Uninstall
@@ -191,7 +194,11 @@ Section Uninstall
   !insertmacro ForgetKeys together
   !insertmacro ForgetKeys vercel
   !insertmacro ForgetKeys xai
-  !insertmacro ForgetCursor ""                         ; the sign-ins to Cursor, and the keys of more Mistral accounts
+  !insertmacro ForgetKeys poe
+  !insertmacro ForgetCursor ""                         ; the sign-ins to Cursor, and the keys given for cards
+  !insertmacro ForgetEntry "ClaWus account glm"
+  !insertmacro ForgetEntry "ClaWus account kimi"
+  !insertmacro ForgetEntry "ClaWus account minimax"
   !insertmacro ForgetAccount 2
   !insertmacro ForgetAccount 3
   !insertmacro ForgetAccount 4

@@ -132,9 +132,8 @@ class Codex(Base):
         self.assertEqual(rl['h5']['pct'], 42.0)
         self.assertEqual(rl['plan'], 'Plus')
 
-    def test_hosted_models_are_not_services(self):
-        self.assertNotIn('grok', collectors.measured_at())
-        self.assertNotIn('glm', collectors.measured_at())
+    def test_every_service_has_a_time_of_its_reading(self):
+        self.assertLessEqual({'grok', *collectors.KEYED}, set(collectors.measured_at()))
 
 
 class ClaudeRemoteBackoff(Base):

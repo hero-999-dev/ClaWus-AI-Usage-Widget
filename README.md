@@ -1,4 +1,4 @@
-# ClaWus 3.3.0
+# ClaWus 3.4.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Cursor, Mistral, Antigravity and Copilot in one small window, and what your own API costs if you connect a key.
 
@@ -34,14 +34,15 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 
 **Claude or Codex in another folder:** click **...** on the card, then **Choose…** beside **Sign-in folder**. Limits and tokens are then read from that folder. Tokens already counted stay.
 
-**Several accounts of one service:** this works for Claude, ChatGPT, Cursor, Mistral, Copilot, OpenCode and Hermes. Open **Settings**, click **Add**, then **another account**, and give it a name, which you can change later in the card's settings. After you save, press the button on the new card. Each account has its own card, limits and messages; up to five for each service.
+**Several accounts of one service:** this works for every service except Antigravity. Open **Settings**, click **Add**, then **another account**, and give it a name, which you can change later in the card's settings. After you save, press the button on the new card. Each account has its own card, limits and messages; up to five for each service.
 
-- **Claude, ChatGPT, Copilot, OpenCode and Hermes** get a sign-in folder for each account. To use the account in a terminal, set `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` or `HERMES_HOME` to that folder. OpenCode needs two: `XDG_DATA_HOME` and `XDG_STATE_HOME`.
+- **Claude, ChatGPT, Copilot, Grok, OpenCode and Hermes** get a sign-in folder for each account. To use the account in a terminal, set `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GROK_HOME` or `HERMES_HOME` to that folder. OpenCode needs two: `XDG_DATA_HOME` and `XDG_STATE_HOME`.
 - **Cursor** opens its page in your browser. Sign in there with the other account.
 - **Mistral** needs an API key of that account, because Vibe keeps only one sign-in on a computer. The key is saved encrypted in the Windows Credential Manager.
+- **GLM, Kimi Code and MiniMax** need an API key of each account, kept the same way.
 - **Antigravity** has one account only, because `agy` keeps a single sign-in.
 
- Claude Code renews a sign-in only while the account is used, so the card of an unused account shows its last numbers. **Remove** in the card's settings takes away the card. A sign-in folder stays; a Cursor sign-in or Mistral key that was kept only for ClaWus is deleted.
+ Claude Code renews a sign-in only while the account is used, so the card of an unused account shows its last numbers. **Remove** in the card's settings takes away the card. A sign-in folder stays; a Cursor sign-in or an API key that was kept only for ClaWus is deleted.
 
 **Antigravity:** ClaWus reads its limits only through Antigravity's own command-line program, `agy`. Without it the card says **agy is not installed**, and you can enter the numbers by hand. The Gemini limits of a Google plan are on this card.
 
@@ -75,6 +76,12 @@ A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settin
 
 ## Privacy
 
+**Grok:** ClaWus reads the limit of your Grok plan through xAI's own program, `grok`. **Sign in** on the card opens it. This is not the Grok inside Cursor, which counts on the Cursor card.
+
+**GLM, Kimi Code and MiniMax:** ClaWus reads the limits of these coding plans with an API key of the plan. Press **Connect** on the card, paste the key and save. The key is kept encrypted in the Windows Credential Manager and goes only to its own company; **Delete key** in the card's settings removes it. ClaWus asks the international addresses (`api.z.ai`, `api.kimi.com`, `minimax.io`), not the ones for mainland China.
+
+To show one of these four cards, open **Settings** and click **Add**.
+
 The first start shows what ClaWus reads, whom it asks and what it never sends. To read it again, right-click the tray icon and choose **What ClaWus reads**.
 
 ClaWus reads your limits with the logins that are already on your computer. The logins stay where they are, and ClaWus renews none of them. Only for Cursor can you give ClaWus a sign-in of its own. It asks Anthropic, Mistral, Cursor, OpenCode and Nous (Hermes) itself. Codex is read through its own program or from its session files, Antigravity only through its own program, `agy`, and Copilot only through GitHub's Copilot CLI. ClaWus does not contact Google itself, and OpenAI only if you connect an API key. It looks at the stored Codex login only to find the service, and at both stored logins to notice a change of account. ClaWus does not send chat messages to measure a limit. It does not estimate: a card without a reading shows no number. The logs of a service whose card is turned off are not read; what was counted before stays in the chart. The token chart is counted from the logs on your computer and from Pixel AI Orchestra's records, if you have it, and from the databases of OpenCode and Hermes Agent. If a Codex log does not name its model, ClaWus takes the name from Codex's own list of sessions. For Mistral Vibe it looks in both files that Vibe writes for a session, and counts a model's alias from Vibe's settings as the model itself. ClaWus keeps only the numbers and the names of the models, no text. If Pixel AI Orchestra is on the computer, ClaWus passes the token totals per day on to it.
@@ -99,6 +106,8 @@ Something does not work? [Open an issue](https://github.com/hero-999-dev/ClaWus-
 | Antigravity | Local `agy usage --json`, nothing else. If it fails, the last answer stays for up to an hour. | Separate Gemini and third-party scopes, including both five-hour and weekly windows where available. |
 | Copilot | The quota answer of the installed Copilot CLI, asked at most every half hour. No chat is started. | The month's premium requests, chat and code completions. What has no limit says **unlimited**. |
 | OpenCode | The usage answer of OpenCode Go, asked with the sign-in OpenCode keeps | Five-hour, weekly and monthly windows. |
+| Grok | The usage answer of the installed `grok` program, asked at most every half hour. No chat is started. | The one window the plan reports, weekly or monthly. |
+| GLM, Kimi Code, MiniMax | The usage answer of z.ai, Kimi or MiniMax, asked with your key at most every five minutes | Five-hour, weekly and monthly windows, as far as the plan has them. GLM's monthly row counts its MCP tools. |
 | Hermes | The account answer of the Nous portal, asked with the sign-in Hermes keeps. An expired sign-in is not sent; Hermes renews it when you use it. | The daily, weekly and monthly windows the plan reports. |
 
 Cursor preserves renewal times down to the millisecond. The widget rejects invalid numbers that would otherwise round to zero. The exported USD amount retains fractional cents when supplied.

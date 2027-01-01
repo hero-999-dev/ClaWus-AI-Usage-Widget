@@ -25,6 +25,7 @@ from token_usage import _count, _model
 EVERY = 3600                # seconds between two readings of a provider
 AGAIN = 300                 # and the least between two the user asks for
 KEEP_DAYS = 400
+POINTS = 'PTS'              # the "currency" of Poe, which sells points
 FLOOR = 5.0                 # a balance below this gives a message, in the provider's currency
 SLOTS = 5                   # the most keys of one provider, each of another organization
 PAGES = 20                  # of one answer; more than this is not a report but a loop
@@ -255,6 +256,11 @@ def _kimi(key, first, today):
             'balance': _money(_balance('https://api.moonshot.ai/v1/users/me/balance', key)['data']['available_balance'])}
 
 
+def _poe(key, first, today):
+    return {'days': {}, 'daily': False, 'currency': POINTS,
+            'balance': _money(_balance('https://api.poe.com/usage/current_balance', key)['current_point_balance'])}
+
+
 def _vercel(key, first, today):
     return {'days': {}, 'daily': False, 'balance': _money(_balance('https://ai-gateway.vercel.sh/v1/credits', key)['balance'])}
 
@@ -325,7 +331,8 @@ PROVIDERS = {'claude': ('Claude', _claude, 'https://platform.claude.com/settings
              'mistral': ('Mistral', _mistral, 'https://console.mistral.ai/api-keys'),
              'together': ('Together AI', _together, 'https://api.together.ai/settings/projects/~current/api-keys'),
              'vercel': ('Vercel AI', _vercel, 'https://vercel.com/docs/ai-gateway/authentication-and-byok/authentication'),
-             'xai': ('xAI', _xai, 'https://console.x.ai')}
+             'xai': ('xAI', _xai, 'https://console.x.ai'),
+             'poe': ('Poe', _poe, 'https://poe.com/api/keys')}
 
 
 # every name a connected key can have: the provider's for its first one, "claude-2" to "claude-5" for further organizations
@@ -608,8 +615,8 @@ class Store:
 
 
 def floor(row):
-    """The balance under which the user is warned; 0 is never."""
-    return FLOOR if row.get('floor') is None else row['floor']
+    """The balance under which the user is warned; 0 is never. Five points are nothing, so Poe starts without one."""
+    return (0 if row.get('currency') == POINTS else FLOOR) if row.get('floor') is None else row['floor']
 
 
 def low(row):

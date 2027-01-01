@@ -154,7 +154,7 @@ class WidgetLayout(unittest.TestCase):
         a._root = self.root
         a.S = {**widget.DEFAULTS, 'tz_off': 1, 'services': {key: widget._default_service_cfg(key)
                                                            for key in widget.SERVICES}}
-        for key in ('copilot', 'opencode', 'hermes'):          # as for everyone who had ClaWus before them
+        for key in ('copilot', 'opencode', 'hermes', *widget.NEWER):          # as for everyone who had ClaWus before them
             a.S['services'][key]['enabled'] = False
         a._cards, a._usage = {}, {}
         a._icon = a._office = None
@@ -1014,6 +1014,30 @@ class WidgetLayout(unittest.TestCase):
         self.assertNotIn('claude-2', a.S['services'])
         self.assertEqual((collectors.ACCOUNTS, a.S['icon']), ({}, 'all'))
 
+    def test_a_service_read_with_a_key(self):
+        a, keys = self.app, {}
+        with patch.object(widget.api_usage, 'keep_account_key', lambda name, key: keys.update({name: key or None})), \
+                patch.object(collectors, '_own_key', keys.get), patch.object(a, '_rescan'), \
+                patch.object(widget, 'save_cfg', return_value=True):
+            a._open_config('glm', adding=True)
+            self.assertEqual(a._cfg_vars['mode'].get(), 'auto')
+            a._cfg_vars['key'].set('made-up-key-of-the-test')
+            a._save_config()
+            self.assertEqual(keys, {'glm': 'made-up-key-of-the-test'})
+            self.assertTrue(a.S['services']['glm']['enabled'])
+            self.assertNotIn('typed', a.S['services']['glm'])
+            self.read({'glm_remote': {'h5': {'pct': 12, 'reset': None}, 'na': ['week', 'month']}})
+            self.assertEqual([w for w, _ in a._windows('glm')], ['h5'])
+            a._open_config('glm')
+            a._delete_key('glm')
+            self.assertEqual(keys, {'glm': None})
+            self.assertTrue(a.S['services']['glm']['enabled'])
+            self.read({'glm_remote': None, 'logins': {'glm': 'login'}})
+            self.assertTrue(a._cards['glm']['ask'][0].winfo_manager())
+            with patch.object(a, '_open_config') as opened:
+                a._cards['glm']['ask'][0].winfo_children()[0].winfo_children()[0].winfo_children()[0].invoke()
+            opened.assert_called_once_with('glm')
+
     def test_more_accounts_of_cursor_mistral_and_copilot(self):
         a = self.app
         a._sync_settings = lambda key=None: None
@@ -1076,7 +1100,9 @@ class WidgetLayout(unittest.TestCase):
                 self.assertEqual(rows(), [(name, note), ('Claude: another account', ''),
                                       ('ChatGPT: another account', ''), ('Mistral: another account', ''),
                                       ('Copilot: another account', ''), ('OpenCode: another account', ''),
-                                      ('Hermes: another account', ''), ('API', 'Connect')])
+                                      ('Hermes: another account', ''), ('Grok: another account', ''),
+                                      ('GLM: another account', ''), ('Kimi Code: another account', ''),
+                                      ('MiniMax: another account', ''), ('API', 'Connect')])
             a._close_add()
         with patch.object(a, '_hidden', return_value=['antigravity']), \
                 patch.object(widget.collectors, 'installed', return_value={'antigravity': 'program'}):

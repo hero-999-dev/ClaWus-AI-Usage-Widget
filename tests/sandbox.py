@@ -15,6 +15,8 @@ for name, _usual, _file in collectors.FOLDERS.values():
     os.environ.pop(name, None)
 collectors._cursor_own = lambda *_: None                         # nor the user's own sign-in to Cursor
 copilot_live, collectors._copilot_live = collectors._copilot_live, lambda *_: None                        # nor their Copilot program
+grok_live, collectors._grok_live = collectors._grok_live, lambda *_: None                                    # nor their Grok
+own_key, collectors._own_key = collectors._own_key, lambda *_: None                                        # nor their keys
 plan_logins = dict(collectors._PLAN_LOGINS)
 collectors._PLAN_LOGINS.update(opencode=lambda _folder: None, hermes=lambda _folder: None)     # nor OpenCode's and Hermes'
 signed, widget.cursor_login.signed = widget.cursor_login.signed, lambda *_: False

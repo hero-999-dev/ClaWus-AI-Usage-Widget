@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 3.3.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 3.4.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -314,6 +314,10 @@ SERVICES = {
     'copilot': dict(name='Copilot', plans=(), default_plan=''),          # it does not say which plan
     'opencode': dict(name='OpenCode', plans=(), default_plan=''),
     'hermes': dict(name='Hermes', plans=(), default_plan=''),
+    'grok': dict(name='Grok', plans=(), default_plan=''),
+    'glm': dict(name='GLM', plans=(), default_plan=''),
+    'kimi': dict(name='Kimi Code', plans=(), default_plan=''),
+    'minimax': dict(name='MiniMax', plans=(), default_plan=''),
 }
 # A service ClaWus cannot read, added by hand under a name of the user's choice. Its key is 'own-1', …
 # and it joins SERVICES when the settings are loaded or when it is saved.
@@ -341,7 +345,7 @@ def add_account(key, name):
 ROW_LABELS = {'claude': {'month': 'Fable'}, 'antigravity': {'month': '3P week'}}
 WINDOWS = [('h5', '5h'), ('week', 'Weekly'), ('month', 'Monthly')]
 # windows a plan does not have; a live reading for one still shows it
-NO_WINDOW = {('codex', 'Pro'): ('h5',), ('copilot', ''): ('h5', 'week'),
+NO_WINDOW = {('codex', 'Pro'): ('h5',), ('copilot', ''): ('h5', 'week'), ('grok', ''): ('h5',), ('minimax', ''): ('month',),
              **{('mistral', plan): ('h5', 'week') for plan in SERVICES['mistral']['plans']}}
 
 
@@ -397,6 +401,7 @@ def _default_service_cfg(key):
 
 # Their tokens were counted before they had a card: `count` goes on with that until the user has shown the card once.
 LATER = ('opencode', 'hermes')
+NEWER = ('grok', *collectors.KEYED)          # came with 3.4.0; ClaWus does not count their tokens
 
 SCHEMA = 5      # bump to force service defaults to be rebuilt on upgrade
 
@@ -454,8 +459,8 @@ def load_cfg():
         s['startup'] = False
         for k in LATER:
             svc[k]['count'] = not svc[k]['enabled']
-    else:                                # came with 2.22.0 and 3.3.0: found under Add, not put between the user's cards
-        svc = {'copilot': dict(enabled=False), **{k: dict(enabled=False, count=True) for k in LATER}, **svc}
+    else:                                # came with 2.22.0, 3.3.0 and 3.4.0: found under Add, not put between the user's cards
+        svc = {**{k: dict(enabled=False) for k in ('copilot', *NEWER)}, **{k: dict(enabled=False, count=True) for k in LATER}, **svc}
     s['services'] = {k: {**_default_service_cfg(k), **(svc.get(k) or {})}
                      for k in SERVICES}
     parked = s['parked'] if isinstance(s['parked'], (list, tuple)) else ()
@@ -1613,7 +1618,7 @@ class App:
             left = tk.Label(line, font=(self._F,9,'bold'), fg=C['accent'], bg=C['card'], anchor='w', bd=0, pady=0)
             left.pack(side='left', padx=(2,0))
             self._cards[key]['credit'] = line, left
-        if base(key) == 'cursor' or base(key) in cli_login.PROGRAMS:
+        if base(key) == 'cursor' or base(key) in cli_login.PROGRAMS or collectors.needs_key(key):
             self._cards[key]['ask'] = self._build_sign_in(card, key)
 
     def _build_sign_in(self, card, key):
@@ -1626,7 +1631,7 @@ class App:
         foot = tk.Frame(ask, bg=C['card'])
         foot.pack(fill='x', pady=(2,0))
         text.pack(fill='x', pady=(2,0))
-        needs_key = is_account(key) and base(key) == 'mistral'
+        needs_key = collectors.needs_key(key)
         button = self._framed(foot, '', lambda: self._cursor_sign_in(key) if base(key) == 'cursor' else
                               self._open_config(key) if needs_key else self._cli_sign_in(key))
         button.master.pack(side='right')                 # beside the title: a card with one row has no height for it below
@@ -1662,12 +1667,33 @@ class App:
 
         def update_key():
             title.config(text=tr(SIGN_IN))
-            text.config(text=tr('This account needs a Mistral API key of its own.'))
+            text.config(text=tr('This account needs a Mistral API key of its own.' if base(key) == 'mistral' else
+                                'ClaWus reads these limits with an API key of your {} plan.', self._key_from(key)[0]))
             self._button_text(button, tr('Connect'))
         if base(key) != 'cursor':
             update = update_key if needs_key else update_cli
         self._worded(update)
         return ask, update
+
+    def _key_from(self, key):
+        """(whose key an account needs, the page where it is made)"""
+        return collectors.KEYED.get(base(key)) or ('Mistral', api_usage.PROVIDERS['mistral'][2])
+
+    def _delete_key(self, key):
+        """The first account of a service that is read with a key: its card stays and asks for another one."""
+        try:
+            api_usage.keep_account_key(key, None)
+        except Exception as exc:
+            from tkinter import messagebox
+            collectors._dbg(f'{key}: key not deleted: {type(exc).__name__}')
+            messagebox.showerror('ClaWus', tr('Windows could not store or delete the key.'), parent=self._cfg_dlg)
+            return
+        collectors.forget_account(key)
+        getattr(self, '_remote', {}).pop(key, None)
+        self._scan_generation += 1
+        self._cfg_dlg.destroy()
+        self._recompute()
+        self._rescan(force=True)
 
     def _cli_sign_in(self, key):
         """The button on the card of a service that has its own program."""
@@ -1944,6 +1970,7 @@ class App:
         notes = {'login': 'found', 'program': 'Sign in', None: 'by hand'}
         rows = [(SERVICES[k]['name'], '' if is_own(k) else
                  tr('Sign in' if (k == 'cursor' or is_account(k)) and found.get(k) != 'login' else
+                    'Connect' if k in collectors.KEYED and k not in found else
                     'needs agy' if k == 'antigravity' and found.get(k) == 'program' else notes[found.get(k)]),
                  lambda k=k: self._add_service(k) if is_own(k) or is_account(k) or k in found or k == 'cursor' else
                  self._open_config(k, adding=True))
@@ -2110,7 +2137,8 @@ class App:
 
     # ── per-service limit config dialog ──────────────────────────────────────
     def _open_config(self, key, adding=False):
-        """The settings of one service. `adding`: it has no card yet, so start with entering by hand."""
+        """The settings of one service. `adding`: it has no card yet, so start with entering by hand
+        unless it can be read with a key or is another account."""
         C = self._C
         dlg = tk.Toplevel(self._pop)
         dlg.withdraw()
@@ -2124,7 +2152,7 @@ class App:
         new = key not in SERVICES
         if adding:
             draft = self._cfg_drafts.setdefault(key, _default_service_cfg(key))
-            draft.update(enabled=True, mode='auto' if is_account(key) else 'manual')
+            draft.update(enabled=True, mode='auto' if is_account(key) or collectors.needs_key(key) else 'manual')
             if is_account(key) and base(key) in collectors.FOLDERS:
                 draft['folder'] = collectors.new_folder(key)
 
@@ -2177,8 +2205,9 @@ class App:
          'The sign-ins and logs of the AI tools you use here. From the logs ClaWus takes only token counts, '
          'limits, times and model names.'),
         ('Asked over the internet',
-         'Anthropic, Mistral, Cursor, OpenCode and Nous (Hermes) are asked for your usage with your own sign-in. Codex, Antigravity and '
-         'Copilot are read through their own programs, which ask OpenAI, Google and GitHub. GitHub is asked after the start and then '
+         'Anthropic, Mistral, Cursor, OpenCode and Nous (Hermes) are asked for your usage with your own sign-in. Codex, Antigravity, '
+         'Copilot and Grok are read through their own programs, which ask OpenAI, Google, GitHub and xAI. GLM (z.ai), Kimi Code and '
+         'MiniMax are asked with the API key you enter. GitHub is asked after the start and then '
          'once a day for a new version. If you connect an API, its provider is asked for your costs once an hour.'),
         ('Shared on this computer',
          'A small file for Pixel AI Orchestra with percentages, model names and daily token counts. '
@@ -2332,21 +2361,27 @@ class App:
                          font=(self._F,8), fg=C['text' if found else 'accent'], bg=C['card'], wraplength=400,
                          justify='left').pack(anchor='w', pady=(0,4))
 
-        if is_account(key) and base(key) == 'mistral' and mode.get() == 'auto':
+        if collectors.needs_key(key) and mode.get() == 'auto':
+            whose, made = self._key_from(key)
             line = tk.Frame(page, bg=C['card'])
             line.pack(fill='x', pady=(0,2))
             tk.Label(line, text=tr('API key'), font=(self._F,9), fg=C['text'], bg=C['card']).pack(side='left')
-            self._framed(line, tr('Create a key'), lambda: webbrowser.open(api_usage.PROVIDERS['mistral'][2]))
+            self._framed(line, tr('Create a key'), lambda: webbrowser.open(made))
             typed = self._cfg_vars['key'] = tk.StringVar(value=cfg.get('typed', ''))
             typed.trace_add('write', lambda *_: cfg.update(typed=typed.get()))   # the draft's, never saved with the settings
             field = self._entry(line, typed, 24)
             field.config(show='•')
             field.master.pack(side='right', padx=(0,6))
-            said = tr('The key is saved encrypted in the Windows Credential Manager, only on this computer, and is sent only to {}.', 'Mistral')
-            if key in SERVICES and collectors._mistral_key(key):
+            said = tr('The key is saved encrypted in the Windows Credential Manager, only on this computer, and is sent only to {}.', whose)
+            held = key in self.S['services'] and collectors._own_key(key)
+            if held:
                 said = tr('A key is saved. Type another one to replace it.') + ' ' + said
             tk.Label(page, text=said, font=(self._F,8), fg=C['muted'], bg=C['card'], wraplength=400,
                      justify='left').pack(anchor='w', pady=(0,4))
+            if held and not is_account(key):             # that of another account goes with Remove
+                line = tk.Frame(page, bg=C['card'])
+                line.pack(fill='x', pady=(0,4))
+                self._framed(line, tr('Delete key'), lambda: self._delete_key(key))
 
         if is_account(key):
             line = tk.Frame(page, bg=C['card'])
@@ -2450,7 +2485,7 @@ class App:
             messagebox.showwarning('ClaWus', tr(str(exc)), parent=self._cfg_dlg)
             return
         try:
-            if typed or new and base(key) == 'mistral' and is_account(key):      # one left from before is not this account's
+            if typed or new and collectors.needs_key(key):      # one left from before is not this account's
                 api_usage.keep_account_key(key, typed)
         except Exception as exc:
             collectors._dbg(f'{key}: key not kept: {type(exc).__name__}')
@@ -2518,7 +2553,7 @@ class App:
             deleted = True
             if base(key) == 'cursor':
                 deleted = cursor_login.sign_out(key)
-            elif base(key) == 'mistral':
+            elif collectors.needs_key(key):
                 try:
                     api_usage.keep_account_key(key, None)
                 except Exception as exc:

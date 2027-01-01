@@ -2,6 +2,8 @@ Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop sho
 
 - The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity, Copilot CLI) and shows a card for each. **Add** under **Settings** brings in the others, by hand if need be.
 - Cursor: newer versions of Cursor lock their own sign-in. The card then says **Sign in required**, and one click opens Cursor's page in your browser. You can also enter the numbers by hand.
+- New in 3.4.0: cards for **Grok** (read through xAI's own program `grok`) and for the coding plans of **GLM** (z.ai), **Kimi Code** and **MiniMax** (read with an API key of the plan). Click **Add** under **Settings** to show them. Up to five accounts of each. Grok was tried with one real account, the other three with made-up answers only.
+- New in 3.4.0: **Poe** under **Add**, **API** shows the points you have left. Tried with made-up answers only.
 - New in 3.3.0: several accounts side by side also for Cursor, Mistral, Copilot, OpenCode and Hermes, up to five of each. Click **Add** under **Settings**, then **another account**. Cursor, Copilot, OpenCode and Hermes ask for a sign-in, Mistral for an API key of that account. Antigravity keeps one account, because its own program allows only one sign-in. Tried with made-up accounts, not yet with real second ones.
 - New in 3.3.0: cards for OpenCode (the OpenCode Go plan) and Hermes Agent (the Nous plan) with their limits. After an update, click **Add** under **Settings** to show them. Tried with made-up answers only.
 - Fixed in 3.2.2: API costs the provider has not reported yet show **–**, not $0.00, and a limit of last month no longer counts in the new month.

@@ -21,13 +21,14 @@ def money(value, currency='USD'):
     """$0.42, $1,234.50, and "<$0.01" for what would round to nothing. "–" for what is not known."""
     if value is None:
         return '–'
-    if 0 < value < .005:
+    if 0 < value < .005 and currency != api_usage.POINTS:
         return '<' + money(.01, currency)
-    sign = SIGNS.get(currency, currency + ' ')
-    text = f'{abs(value):,.2f}'
+    points = currency == api_usage.POINTS
+    sign = '' if points else SIGNS.get(currency, currency + ' ')
+    text = f'{abs(value):,.0f}' if points else f'{abs(value):,.2f}'
     if language.current != 'en':
         text = text.translate(str.maketrans(',.', '.,'))
-    return ('-' if value <= -.005 else '') + sign + text
+    return ('-' if value <= -.005 else '') + sign + text + (' ' + tr('points') if points else '')
 
 
 def amount(text):
@@ -466,7 +467,8 @@ class Page:
         self.warn.pack_forget()
         if row.get('balance') is not None:
             self.warn.pack(anchor='w')
-            self.warned.config(text=tr('Low balance warning ({}, 0 = off)', SIGNS.get(currency, currency)))
+            self.warned.config(text=tr('Low balance warning ({}, 0 = off)',
+                                       tr('points') if currency == api_usage.POINTS else SIGNS.get(currency, currency)))
         if now['cost'] is not None or row.get('daily', True):        # otherwise nothing a budget could be compared with
             self.plan.pack(anchor='w', pady=(self.owner._px(6) if self.warn.winfo_manager() else 0, 0))
             self.planned.config(text=tr('Monthly budget ({})', SIGNS.get(currency, currency)))

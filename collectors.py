@@ -8,6 +8,7 @@ programs, and the rate limits that Codex writes into its session files are its f
 import hashlib
 import json
 import office_bridge
+import plan_answers
 from cursor_plan import parse_cursor_plan
 import os
 import sqlite3
@@ -37,7 +38,7 @@ def drop_snapshot(key='claude'):
         pass
 
 
-VERSION = '3.3.0'
+VERSION = '3.4.0'
 
 
 LOG_MAX = 256 * 1024                # bytes
@@ -127,7 +128,7 @@ CLAUDE_JSON = HOME / '.claude.json'
 # counter and the programs it starts all follow. Nothing changes outside ClaWus. OpenCode's variable belongs to many
 # programs: it is only handed to OpenCode's sign-in and to the token counter (account_environment, own_folder).
 FOLDERS = {'claude': ('CLAUDE_CONFIG_DIR', '.claude', '.credentials.json'), 'codex': ('CODEX_HOME', '.codex', 'auth.json'),
-           'copilot': ('COPILOT_HOME', '.copilot', 'config.json'),
+           'copilot': ('COPILOT_HOME', '.copilot', 'config.json'), 'grok': ('GROK_HOME', '.grok', 'auth.json'),
            'opencode': ('XDG_DATA_HOME', '.local/share', 'opencode/auth.json'),
            'hermes': ('HERMES_HOME', 'AppData/Local/hermes' if os.name == 'nt' else '.hermes', 'auth.json')}
 _chosen = {}                 # service -> (the folder chosen here, what the variable was before)
@@ -137,7 +138,11 @@ _chosen = {}                 # service -> (the folder chosen here, what the vari
 # variable, so that the accounts cannot mix. Cursor and Mistral have no folder to choose (''): another account of Cursor
 # has a browser sign-in of its own in ClaWus (cursor_login), one of Mistral an API key of its own (api_usage.account_key).
 # Antigravity is not among them: agy knows one sign-in only.
-SEVERAL = (*FOLDERS, 'cursor', 'mistral')
+SEVERAL = (*FOLDERS, 'cursor', 'mistral', 'glm', 'kimi', 'minimax')
+# Read with a key that the user gives to ClaWus, for their first account too: there is no program to ask.
+# service -> (what it is called, the page where its keys are made)
+KEYED = {'glm': ('GLM (z.ai)', 'https://z.ai/manage-apikey/apikey-list'), 'kimi': ('Kimi Code', 'https://www.kimi.com/code/console'),
+         'minimax': ('MiniMax', 'https://platform.minimax.io/user-center/payment/coding-plan')}
 ACCOUNTS = {}
 MAX_ACCOUNTS = 5             # of one service, the first one included
 _account_caches = {}
@@ -149,11 +154,16 @@ def base(key):
     return name if name in SEVERAL and number.isdigit() else key
 
 
+def needs_key(key):
+    """True when this account is read with a key of its own in ClaWus (api_usage.account_key)."""
+    return base(key) in KEYED or base(key) == 'mistral' and key != 'mistral'
+
+
 def _account_cache(key):
     if key == base(key):
         return {'claude': _remote_cache, 'codex': _codex_cache, 'cursor': _cursor_cache,
                 'mistral': _mistral_cache, 'copilot': _copilot_cache, 'opencode': _opencode_cache,
-                'hermes': _hermes_cache}[key]
+                'hermes': _hermes_cache, 'grok': _grok_cache, **_keyed_caches}[key]
     return _account_caches.setdefault(key, {'at': 0.0, 'data': None, 'retry': 0.0, 'loaded': False})
 
 
@@ -168,6 +178,9 @@ def account_environment(key):
         env.pop('OPENCODE_DB', None)
     if base(key) == 'copilot':           # these would win over the sign-in of its folder
         for name in ('COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'):
+            env.pop(name, None)
+    if base(key) == 'grok':              # so would these
+        for name in ('GROK_AUTH', 'GROK_AUTH_PATH', 'XAI_API_KEY'):
             env.pop(name, None)
     return env
 
@@ -257,6 +270,8 @@ def has_login(name, folder):
     try:
         if base(name) == 'copilot':      # it writes the file before anybody has signed in
             return bool(_copilot_user(folder))
+        if base(name) == 'grok':         # signing out can leave an empty one
+            return bool(_grok_user(folder))
         if base(name) in _PLAN_LOGINS:   # it holds the sign-ins of many providers
             return bool(_PLAN_LOGINS[base(name)](folder))
         return (Path(folder) / FOLDERS[base(name)][2]).is_file()
@@ -1174,12 +1189,12 @@ def _end_tree(p):
     p.kill()
 
 
-def _run(command, timeout, cwd):
+def _run(command, timeout, cwd, env=None):
     """(stdout, exit code) of a console program. On time-out it is ended with the programs it started:
     a child left behind keeps the pipe open, and waiting for that has no end."""
     import subprocess
     quiet = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-    with subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    with subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, creationflags=quiet) as p:
         try:
             return p.communicate(timeout=timeout)[0], p.returncode
@@ -1281,7 +1296,8 @@ _copilot_cache = {'at': 0.0, 'ok': 0.0, 'data': None, 'retry': 0.0}
 
 def _program_folders():
     return ([Path(d) for d in program_dirs()] +
-            [HOME / '.local' / 'bin', HOME / '.opencode' / 'bin', Path(os.environ.get('APPDATA') or HOME) / 'npm'])
+            [HOME / '.local' / 'bin', HOME / '.opencode' / 'bin', HOME / '.grok' / 'bin',
+             Path(os.environ.get('APPDATA') or HOME) / 'npm'])
 
 
 def _copilot_binary():
@@ -1411,7 +1427,7 @@ def copilot_usage(max_age=1800, key='copilot'):
 # ── OpenCode Go and Nous (Hermes): asked with the sign-in that their programs keep ──
 _opencode_cache = {'at': 0.0, 'ok': 0.0, 'data': None, 'retry': 0.0}
 _hermes_cache = {'at': 0.0, 'ok': 0.0, 'data': None, 'retry': 0.0}
-_NO_PLAN = {'na': ['h5', 'week'], 'month': {'na': True, 'note': 'no limits on this plan'}}
+_NO_PLAN = plan_answers.NO_PLAN
 
 
 def opencode_databases(folder):
@@ -1573,13 +1589,118 @@ def hermes_usage(max_age=300, key='hermes'):
     return _plan_usage(key, max_age, ask)
 
 
+# ── Grok: its own program says the limit ─────────────────────────────────────
+_grok_cache = {'at': 0.0, 'ok': 0.0, 'data': None, 'retry': 0.0}
+
+
+def _grok_user(folder):
+    """Who is signed in to the Grok of this folder, or None. Its tokens are not looked at."""
+    try:
+        stored = json.loads((Path(folder) / 'auth.json').read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        return None
+    return repr(sorted((name, str(row.get('user_id') or row.get('email') or ''))
+                       for name, row in stored.items() if isinstance(row, dict) and row)) if stored else None
+
+
+def _grok_live(key='grok'):
+    """`grok usage --json`. No model is called and the sign-in stays with Grok. None when it cannot say."""
+    import subprocess
+    binary = program('grok')
+    if not binary:
+        return None
+    if not has_login(key, login_folder(key)):            # the first account can also have its sign-in in a variable
+        if key != 'grok' or not any(os.environ.get(k) for k in ('GROK_AUTH', 'GROK_AUTH_PATH', 'XAI_API_KEY')):
+            return plan_answers.SIGNED_OUT
+    try:
+        said, _code = _run([binary, 'usage', '--json'], 60, str(Path(binary).parent), account_environment(key))
+        return plan_answers.grok(json.loads(said))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def grok_usage(max_age=1800, key='grok'):
+    """The limit that Grok reports, at most every half hour. When it fails, its last answer for up to three hours."""
+    now, cache = time.time(), _account_cache(key)
+    if now - cache['at'] < max_age and cache['data'] is not None:
+        return cache['data']
+    if now >= cache['retry']:
+        data = _grok_live(*_which(key))
+        if data:
+            cache.update(at=now, ok=now, data=data, retry=0.0)
+            return data
+        cache['retry'] = now + 900
+    return _last(cache, now, 3 * 3600)
+
+
+# ── GLM, Kimi Code, MiniMax: asked with a key that the user gave to ClaWus ───
+_keyed_caches = {name: {'at': 0.0, 'ok': 0.0, 'data': None, 'retry': 0.0} for name in KEYED}
+
+
+def _own_key(key):
+    """The key given for this account, or None."""
+    try:
+        import api_usage
+        return api_usage.account_key(key)
+    except Exception:
+        return None
+
+
+def _ask_minimax(login):
+    """The newer address, and the older one for a key that only that one knows."""
+    usual, out = 'https://api.minimax.io/v1/', None
+    for path in ('token_plan/remains', 'api/openplatform/coding_plan/remains'):
+        try:
+            found = plan_answers.minimax(_ask_plan(usual + path, login))
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+            continue
+        if found and not found.get('signed_out'):
+            return found
+        out = out or found
+    return out
+
+
+_ASK = {'glm': lambda login: plan_answers.glm(_ask_plan('https://api.z.ai/api/monitor/usage/quota/limit', login)),
+        'kimi': lambda login: plan_answers.kimi(_ask_plan('https://api.kimi.com/coding/v1/usages', login)),
+        'minimax': _ask_minimax}
+
+
+def keyed_usage(max_age=300, key='glm'):
+    """The limits of a plan that is read with a key. Each key goes only to the address of its own company."""
+    now, cache, day = time.time(), _account_cache(key), 86400
+    if now - cache['at'] < max_age and cache['data'] is not None:
+        return cache['data']
+    if now < cache.get('retry', 0):
+        return _last(cache, now, day)
+    token = _own_key(key)
+    if not token:
+        cache['data'] = None
+        return None
+    try:
+        out = _ASK[base(key)]({'token': token})
+    except Exception as exc:
+        code = getattr(exc, 'code', None)
+        if code != 401:
+            _dbg(f'{key} failed: {type(exc).__name__} {_why(exc)}')
+            cache['retry'] = now + 300
+            return _last(cache, now, day)
+        out = plan_answers.SIGNED_OUT
+    if not out:
+        _unknown(cache, key, 'no limits in its answer', now)
+        return _last(cache, now, day)
+    cache.update(at=now, ok=now, data=out, retry=0.0, why=None)
+    return out
+
+
 def measured_at():
     # The cache times reflect successful responses, never the UI's repaint time.
     # Refresh sets `at` to 0 to ask again, so `ok` comes first.
     more = [(k, _account_cache(k)) for k in list(ACCOUNTS) if base(k) != 'codex']
     return {k: v.get('ok') or v.get('at') for k, v in [*more, ('claude', _remote_cache), ('cursor', _cursor_cache),
             ('mistral', _mistral_cache), ('google', _antigravity_cache), ('copilot', _copilot_cache),
-            ('opencode', _opencode_cache), ('hermes', _hermes_cache)]}
+            ('opencode', _opencode_cache), ('hermes', _hermes_cache), ('grok', _grok_cache), *_keyed_caches.items()]}
 
 
 def login_state():
@@ -1618,16 +1739,20 @@ def login_state():
     def copilot(key='copilot'):
         return _copilot_user(login_folder(key))
 
+    def grok(key='grok'):
+        return _grok_user(login_folder(key))
+
     def plan(key):           # its token changes by itself, and then it may be asked again
         login = _PLAN_LOGINS[base(key)](login_folder(key))
         return login and login['token'] + str(login.get('org'))
 
     more = {'claude': claude, 'codex': codex, 'copilot': copilot, 'cursor': _cursor_own, 'mistral': _mistral_key,
-            'opencode': plan, 'hermes': plan}
+            'opencode': plan, 'hermes': plan, 'grok': grok, **dict.fromkeys(KEYED, _own_key)}
     out = {}
     for name, read in (('claude', claude), ('codex', codex), ('cursor', cursor), ('mistral', _mistral_key),
                        ('antigravity', antigravity), ('copilot', copilot),
-                       ('opencode', lambda: plan('opencode')), ('hermes', lambda: plan('hermes')),
+                       ('opencode', lambda: plan('opencode')), ('hermes', lambda: plan('hermes')), ('grok', grok),
+                       *((k, lambda k=k: _own_key(k)) for k in KEYED),
                        *((k, lambda k=k: more[base(k)](k)) for k in list(ACCOUNTS))):
         try:
             value = read()
@@ -1640,12 +1765,14 @@ def login_state():
 
 
 _COMMANDS = {'claude': 'claude', 'codex': 'codex', 'cursor': 'cursor-agent', 'mistral': 'vibe', 'copilot': 'copilot',
-             'opencode': 'opencode', 'hermes': 'hermes'}
+             'opencode': 'opencode', 'hermes': 'hermes', 'grok': 'grok'}
 
 
 def program(name):
     """The full path of a service's command-line program, or None. Absolute folders only, never a project folder."""
     name = base(name)
+    if name in KEYED:
+        return None
     if name == 'antigravity':
         return _agy_binary()
     found = _codex_binary() if name == 'codex' else _copilot_binary() if name == 'copilot' else None
@@ -1697,6 +1824,10 @@ def login_gap(name, data):
             gone = not data and _run([binary, 'login', '--status'], 20, str(Path(binary).parent))[1] == 1
         elif name == 'copilot':
             gone = bool(data.get('signed_out')) or not data and not program(name)
+        elif name in KEYED:
+            return 'login' if data.get('signed_out') or not data and not _own_key(key) else None
+        elif name == 'grok':
+            gone = bool(data.get('signed_out')) or not data and not program(name)
         elif name in _PLAN_LOGINS:
             gone = bool(data.get('signed_out')) or not _PLAN_LOGINS[name](login_folder(key))
         else:
@@ -1714,7 +1845,7 @@ def installed():
     out = {name: 'login' for name, value in login_state().items() if value}
     local = Path(os.environ.get('LOCALAPPDATA') or HOME)
     for name, app in (('claude', None), ('codex', None), ('mistral', None), ('copilot', None),
-                      ('opencode', None), ('hermes', None),
+                      ('opencode', None), ('hermes', None), ('grok', None),
                       ('cursor', local / 'Programs' / 'cursor' / 'Cursor.exe'),
                       ('antigravity', local / 'Programs' / 'antigravity' / 'Antigravity.exe')):
         if name in out:
@@ -1745,7 +1876,7 @@ def forget(changed=None):
     until new ones arrive, and keeps Claude's back-off."""
     caches = {'claude': _remote_cache, 'codex': _codex_cache, 'cursor': _cursor_cache,
               'mistral': _mistral_cache, 'antigravity': _antigravity_cache, 'copilot': _copilot_cache,
-              'opencode': _opencode_cache, 'hermes': _hermes_cache,
+              'opencode': _opencode_cache, 'hermes': _hermes_cache, 'grok': _grok_cache, **_keyed_caches,
               **{k: _account_cache(k) for k in list(ACCOUNTS)}}
     for name in caches if changed is None else [k for k in changed if k in caches]:      # its card may be gone by now
         cache = caches[name]
@@ -1762,7 +1893,7 @@ def forget(changed=None):
 
 _LIVE = {'claude': 'claude_remote', 'codex': 'codex_rl', 'cursor': 'cursor_remote',
          'mistral': 'mistral_remote', 'antigravity': 'antigravity_remote', 'copilot': 'copilot_remote',
-         'opencode': 'opencode_remote', 'hermes': 'hermes_remote'}
+         'opencode': 'opencode_remote', 'hermes': 'hermes_remote', 'grok': 'grok_remote', **{k: k + '_remote' for k in KEYED}}
 
 
 def live_key(name):
@@ -1797,9 +1928,10 @@ def collect_all(enabled=None, on_result=None, on_raw=None):
             _dbg('office export: ' + type(exc).__name__)
     from concurrent.futures import ThreadPoolExecutor, as_completed
     readers = {'claude': claude_remote_usage, 'codex': codex_usage, 'cursor': cursor_usage,
-               'mistral': mistral_usage, 'copilot': copilot_usage, 'opencode': opencode_usage, 'hermes': hermes_usage}
+               'mistral': mistral_usage, 'copilot': copilot_usage, 'opencode': opencode_usage, 'hermes': hermes_usage,
+               'grok': grok_usage, **dict.fromkeys(KEYED, keyed_usage)}
     more = [(live_key(k), lambda k=k: readers[base(k)](key=k)) for k in list(ACCOUNTS)]
-    with ThreadPoolExecutor(max_workers=8 + len(more)) as pool:
+    with ThreadPoolExecutor(max_workers=9 + len(KEYED) + len(more)) as pool:
         running = {}
         for name, fn in (('codex_rl', codex_usage),
                          ('claude_remote', claude_remote_usage),
@@ -1807,7 +1939,8 @@ def collect_all(enabled=None, on_result=None, on_raw=None):
                          ('mistral_remote', mistral_usage),
                          ('antigravity_remote', antigravity_usage),
                          ('copilot_remote', copilot_usage),
-                         ('opencode_remote', opencode_usage), ('hermes_remote', hermes_usage), *more):
+                         ('opencode_remote', opencode_usage), ('hermes_remote', hermes_usage), ('grok_remote', grok_usage),
+                         *((k + '_remote', lambda k=k: keyed_usage(key=k)) for k in KEYED), *more):
             if enabled.get(name.split('_')[0], True):
                 running[pool.submit(fn)] = name
         push(None)

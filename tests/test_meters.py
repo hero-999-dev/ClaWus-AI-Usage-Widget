@@ -130,10 +130,8 @@ class Quotas(unittest.TestCase):
                 self.assertIn('/billing/',req.full_url)
                 self.assertIsNone(req.data)
 
-    def test_hosted_models_have_no_direct_meter(self):
+    def test_services_outside_the_contract_are_not_exported(self):
         self.assertEqual(set(b.SOURCES), {'claude','codex','mistral','google','cursor','copilot'})
-        self.assertFalse(hasattr(c, 'glm_usage'))
-        self.assertFalse(hasattr(c, 'grok_usage'))
         snap = b.make_snapshot({'glm_remote': {'h5': {'pct': 95}},
                                 'grok_remote': {'week': {'pct': 88}}})
         self.assertFalse(any(g['windows'] for g in snap['providers'].values()))
@@ -170,15 +168,16 @@ class Quotas(unittest.TestCase):
 
     def test_disabled_services_are_never_polled(self):
         with patch.object(c,'_urlopen',side_effect=AssertionError('unexpected network')) as http,\
-             patch.object(c,'_agy_cli_usage') as cli, patch.object(c,'_copilot_live') as cop:
+             patch.object(c,'_agy_cli_usage') as cli, patch.object(c,'_copilot_live') as cop, patch.object(c,'_grok_live') as grok:
             notices=[]
-            data=c.collect_all({k:False for k in ('claude','codex','mistral','cursor','antigravity','copilot','opencode','hermes')},notices.append)
+            data=c.collect_all({k:False for k in ('claude','codex','mistral','cursor','antigravity','copilot','opencode','hermes','grok',*c.KEYED)},notices.append)
             self.assertFalse(data)
             self.assertTrue(notices)
             self.assertEqual(notices[0]['providers']['google']['status'],'disabled')
             http.assert_not_called()
             cli.assert_not_called()
             cop.assert_not_called()
+            grok.assert_not_called()
 
 
 if __name__ == '__main__':
