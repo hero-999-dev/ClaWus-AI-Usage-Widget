@@ -62,6 +62,9 @@ class ScaleTests(_Layout):
 
     def test_everything_fits_at_every_scale(self):
         a = self.app
+        big = patch.object(a, '_work_area', return_value=(0, 0, 3840, 2100))     # a small screen never gets the big scales
+        big.start()
+        self.addCleanup(big.stop)
         for n in (0, 2, 4, 5):
             for i, key in enumerate(widget.SERVICES):
                 a.S['services'][key]['enabled'] = i < n
@@ -93,6 +96,20 @@ class ScaleTests(_Layout):
             self.show()
         self.assertLessEqual(a._W, 1280)
         self.assertLessEqual(a._H, 690)
+
+    def test_the_settings_fit_on_a_small_screen_with_a_big_scale(self):
+        a = self.app
+        for i, key in enumerate(widget.SERVICES):
+            a.S['services'][key]['enabled'] = i < 2
+        for style in widget.STYLES:
+            a.S['style'] = style
+            a._apply_style()
+            a._relayout()
+            with self.subTest(style=style), self.on((0, 0, 1280, 720), 3):
+                self.show()
+                self.assertLessEqual(a._H, 720)
+                self.assertLessEqual(a._panel.winfo_reqheight() + widget.screens.px(50, a._scale), a._H)
+            a._hide()
 
     def test_dialogs_stay_on_the_popups_screen(self):
         a = self.app
