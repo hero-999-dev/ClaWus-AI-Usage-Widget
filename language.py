@@ -117,14 +117,6 @@ TEXT = {
          "Avvia con Windows",
          "Uruchamiaj z Windows",
          "Iniciar com o Windows"),
-    "Startup":
-        ("Başlangıç",
-         "Autostart",
-         "Inicio",
-         "Démarrage",
-         "Avvio",
-         "Autostart",
-         "Início"),
     "Add":
         ("Ekle",
          "Neu",
@@ -253,14 +245,24 @@ TEXT = {
          "a mano",
          "ręcznie",
          "à mão"),
-    "No services yet. Choose one under Add.":
-        ("Henüz servis yok. Ekle düğmesinden birini seç.",
-         "Noch keine Dienste. Wähle unter „Neu“ einen aus.",
-         "Todavía no hay servicios. Elige uno en Añadir.",
-         "Aucun service pour le moment. Choisissez-en un sous Ajouter.",
-         "Ancora nessun servizio. Scegline uno in Aggiungi.",
-         "Nie ma jeszcze usług. Wybierz jedną pod przyciskiem Dodaj.",
-         "Ainda não há serviços. Escolha um em Incluir."),
+    "No services yet. Choose one under Settings, Add.":
+        ("Henüz servis yok. Ayarlar → Ekle ile birini seç.",
+         "Noch keine Dienste. Wähle unter Einstellungen → Neu einen aus.",
+         "Todavía no hay servicios. Elige uno en Ajustes → Añadir.",
+         "Aucun service pour le moment. Choisissez-en un sous Réglages → Ajouter.",
+         "Ancora nessun servizio. Scegline uno in Impostazioni → Aggiungi.",
+         "Nie ma jeszcze usług. Wybierz jedną w menu Ustawienia → Dodaj.",
+         "Ainda não há serviços. Escolha um em Ajustes → Incluir."),
+    "Settings":
+        ("Ayarlar", "Einstellungen", "Ajustes", "Réglages", "Impostazioni", "Ustawienia", "Ajustes"),
+    "Look, limits, start with Windows, add a service, refresh.":
+        ("Görünüm, limitler, Windows ile başlatma, servis ekleme, yenileme.",
+         "Aussehen, Limits, Start mit Windows, Dienst hinzufügen, neu laden.",
+         "Aspecto, límites, inicio con Windows, añadir un servicio, actualizar.",
+         "Apparence, limites, démarrage avec Windows, ajout d’un service, actualisation.",
+         "Aspetto, limiti, avvio con Windows, aggiunta di un servizio, aggiornamento.",
+         "Wygląd, limity, start z Windows, dodawanie usługi, odświeżanie.",
+         "Aparência, limites, início com o Windows, incluir um serviço, atualizar."),
     "5h":
         ("5 sa",
          "5 Std.",

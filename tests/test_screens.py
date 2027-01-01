@@ -73,7 +73,11 @@ class ScaleTests(_Layout):
                     a._set_scale(scale)
                     a._fit_height()
                     with self.subTest(n=n, style=style, scale=scale):
-                        self.assertLessEqual(a._settings_row.winfo_reqwidth(), a._W - 38 * scale)
+                        a._pop.update_idletasks()
+                        self.assertLessEqual(a._panel.winfo_reqwidth(), a._W - 62 * scale)
+                        self.assertLessEqual(a._panel.winfo_reqheight() + widget.screens.px(50, scale), a._H)
+                        head = a._settings_btn.master.master
+                        self.assertLessEqual(sum(w.winfo_reqwidth() + 8 * scale for w in head.pack_slaves()), a._W)
                         self.assertLessEqual(a._outer.winfo_reqwidth(), a._W)
 
     def test_a_popup_built_at_a_scale_equals_a_rescaled_one(self):

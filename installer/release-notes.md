@@ -1,7 +1,8 @@
 Download **ClaWus-Setup** below and run it. Choose the folder, and a desktop shortcut if you like. No administrator rights needed.
 
-- The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity, Copilot CLI) and shows a card for each. **Add** brings in the others, by hand if need be.
+- The first start finds the AI tools signed in on this computer (Claude, Codex, Cursor, Mistral Vibe, Antigravity, Copilot CLI) and shows a card for each. **Add** under **Settings** brings in the others, by hand if need be.
 - Cursor: newer versions of Cursor lock their own sign-in. The card then says **Sign in required**, and one click opens Cursor's page in your browser. You can also enter the numbers by hand.
+- New in 3.2.0: a **Settings** button to the left of the language. Everything from the row at the bottom is in there now: style, theme, colour filter, **Used** or **Left**, **Start with Windows**, **Add** and **Refresh**. The window is calmer and a little lower.
 - New in 3.1.0: several accounts of Claude or ChatGPT side by side, up to five of each. Click **Add**, then **another account**, give it a name, save, and press **Sign in** on its card. You can change the name later in the card's settings. Each account has its own limits and messages. The token chart adds the accounts of a service together.
 - Good to know: Claude Code renews a sign-in only while that account is used. The card of an account you do not use for some hours shows its last numbers until you use it again. This part was tried with made-up accounts, not yet with two real ones.
 - Changed in 3.0.0: the costs of connected APIs, with the names of members and keys, are encrypted for your Windows user in the file on your computer. A file of an older version is encrypted at the first start.

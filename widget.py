@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 3.1.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 3.2.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -1275,8 +1275,8 @@ class App:
         pop.attributes('-topmost', True)
         pop.geometry(f"{W}x{H}+{sw-W-12}+{sh-H-56}")
         self._pop = pop
-        pop.bind('<Button-1>', lambda _e: self._close_add())   # a click beside the Add list closes it
-        pop.bind('<Escape>', lambda _e: self._tokens and self._tokens.leave() or self._close_tokens())
+        pop.bind('<Button-1>', self._clicked_popup)
+        pop.bind('<Escape>', lambda _e: self._close_settings() or self._tokens and self._tokens.leave() or self._close_tokens())
         pop.bind('<Return>', lambda e: self._tokens and self._tokens._open_key(e))
         for key, by in (('<Left>', -1), ('<Right>', 1)):
             pop.bind(key, lambda e, by=by: self._tokens and self._tokens._step(e, by))
@@ -1294,8 +1294,7 @@ class App:
         self._mk_header(body)
         self._mk_cards(body)
 
-        tk.Frame(body, bg=C['border'], height=1).pack(fill='x')
-        self._mk_settings_bar(body)
+        self._mk_settings(body)
         self._sync_cards()
         self._refresh()
         screens.scale_tree(outer, self._scale)
@@ -1331,6 +1330,7 @@ class App:
         """A service was switched on or off: build both styles again for the new number of cards.
         The old ones stay on screen until the new one covers them."""
         self._close_tokens(leaving=False)
+        self._close_settings()
         self._settle_use()
         if self._office:
             self._office.close()
@@ -1367,7 +1367,7 @@ class App:
     _behind = False          # True while the style that is not on screen gets built
 
     # ── the two styles, kept side by side ─────────────────────────────────────
-    _VIEW = ('_outer', '_grid', '_tokens_btn', '_cards', '_api_cards', '_office', '_refresh_btn', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides', '_words')
+    _VIEW = ('_outer', '_grid', '_tokens_btn', '_cards', '_api_cards', '_office', '_refresh_btn', '_settings_btn', '_add_btn', '_panel', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides', '_words')
 
     def _keep_view(self):
         """Remember the widgets (and the colours they wear) of the style on screen."""
@@ -1425,7 +1425,7 @@ class App:
         resize the popup. A visible popup keeps its bottom edge where it was."""
         self._pop.update_idletasks()
         need = self._outer.winfo_reqheight()
-        self._need = {**getattr(self, '_need', {}), self._pixel: need}
+        self._need = {**getattr(self, '_need', {}), self._pixel: self._height()}
         chart = self._charts.get(self._pixel)
         if chart:                            # its room is kept free: a new height repaints everything, which takes seconds
             self._need['chart'] = need - self._grid.winfo_reqheight() + chart.need
@@ -1467,6 +1467,12 @@ class App:
         lang.pack(side='right', padx=(0,8))
         lang.bind('<<ComboboxSelected>>', self._on_language)
         self._hover_help(lang, SETTING_HELP['Language'])
+
+        self._settings_btn = settings = self._framed(h, '', self._toggle_settings)
+        settings.master.pack_configure(padx=(0,8))
+        self._worded(lambda: self._button_text(settings, tr('Settings')))
+        self._hover_help(settings, lambda: '' if self._settings_open else
+                         tr('Look, limits, start with Windows, add a service, refresh.'))
 
         self._tokens_btn = tokens = self._framed(h, '', lambda: self._close_tokens() or self._open_tokens())
         tokens.master.pack_configure(padx=(0,8))
@@ -1531,7 +1537,7 @@ class App:
         if not keys:
             empty = tk.Label(grid, font=(self._F, 10), fg=C['muted'], bg=C['bg'], pady=24)
             empty.grid(row=0, column=0, columnspan=cols)
-            self._worded(lambda: empty.config(text=tr('No services yet. Choose one under Add.')))
+            self._worded(lambda: empty.config(text=tr('No services yet. Choose one under Settings, Add.')))
         # never on screen: the tray still counts the windows that do not fit on the cards
         self._office = office_dashboard.Panel(self, tk.Frame(p), 0, 0, 1)
 
@@ -1803,46 +1809,37 @@ class App:
             self._api_job = self._root.after(500, self._api_follow)
 
     # ── settings bar ─────────────────────────────────────────────────────────
-    def _mk_settings_bar(self, p):
+    def _mk_settings(self, p):
+        """The panel under the Settings button of the header. It lies over the cards while it is open."""
         C = self._C
-        # one slim row, spread evenly from edge to edge; two columns leave out the words that the
-        # drop-downs explain themselves (hover help has them)
-        wide = self._cols > 2
-        bar = tk.Frame(p, bg=C['card'])
-        bar.pack(fill='x', padx=18, pady=7)
-        self._settings_row = bar
+        self._panel = panel = tk.Frame(p, bg=C['card'], padx=14, pady=10, highlightbackground=C['muted'],
+                                       highlightthickness=2 if self._pixel else 1)
+        panel.columnconfigure(1, weight=1)
 
-        def item():
-            col = bar.grid_size()[0]
-            if col:
-                bar.columnconfigure(col, weight=1, minsize=4)
-                col += 1
-            f = tk.Frame(bar, bg=C['card'])
-            f.grid(row=0, column=col)
-            return f
+        def label(name):
+            row = panel.grid_size()[1]
+            lab = tk.Label(panel, font=(self._F,9), fg=C['text'], bg=C['card'])
+            self._worded(lambda: lab.config(text=tr(name)))
+            lab.grid(row=row, column=0, sticky='w', padx=(0,16), pady=4)
+            self._hover_help(lab, SETTING_HELP[name])
+            return row
 
-        def combo(name, var, values, width, changed, label=True, words=None):
-            f = item()
-            if label:
-                lab = tk.Label(f, font=(self._F,9), fg=C['text'], bg=C['card'])
-                self._worded(lambda: lab.config(text=tr(name)))
-                lab.pack(side='left', padx=(0,5))
-                self._hover_help(lab, SETTING_HELP[name])
-            cb = self._combo(f, var, values, width, words)
-            cb.pack(side='left')
+        def combo(name, var, values, changed, words=None):
+            row = label(name)
+            cb = self._combo(panel, var, values, 14, words)
+            cb.grid(row=row, column=1, sticky='ew', pady=4)
             cb.bind('<<ComboboxSelected>>', changed)
             self._hover_help(cb, SETTING_HELP[name])
-            return cb
 
         self._sv = tk.StringVar(value=self.S.get('style', 'Pixel'))
-        style = combo('Style', self._sv, STYLES, 13, self._on_style, wide)
+        combo('Style', self._sv, STYLES, self._on_style)
         self._tv = tk.StringVar(value=self.S['theme'])
-        theme = combo('Theme', self._tv, THEME_NAMES, 13, self._on_theme, wide)
+        combo('Theme', self._tv, THEME_NAMES, self._on_theme)
         self._fv = tk.StringVar(value=self.S['cf'])
-        colours = combo('Filter', self._fv, list(FILTERS), 13, self._on_filter, wide,
-              words=lambda v: f"{tr('Filter')}: {tr(v)}" if v == 'Off' and not wide else tr(v))
+        combo('Filter', self._fv, list(FILTERS), self._on_filter, tr)
 
-        f = item()
+        f = tk.Frame(panel, bg=C['card'])
+        f.grid(row=label('Limits'), column=1, sticky='w', pady=4)
         self._lv = tk.BooleanVar(value=self.S['show'] == 'left')
         used = tk.Label(f, font=(self._F,9), bg=C['card'], cursor='hand2')
         left = tk.Label(f, font=(self._F,9), bg=C['card'], cursor='hand2')
@@ -1857,34 +1854,64 @@ class App:
         self._show_side()
 
         self._suv = tk.BooleanVar(value=self.S['startup'])
-        tick = self._check(item(), tr('Start with Windows' if wide else 'Startup'), self._suv, self._on_startup)
-        tick.pack()
-        self._worded(lambda: tick.config(text=tr('Start with Windows' if wide else 'Startup')))
+        tick = self._check(panel, tr('Start with Windows'), self._suv, self._on_startup)
+        tick.grid(row=panel.grid_size()[1], column=0, columnspan=2, sticky='w', pady=4)
+        self._worded(lambda: tick.config(text=tr('Start with Windows')))
         self._hover_help(tick, SETTING_HELP['Startup'])
-        same = lambda: max(len(tr('Add')) + 2, len(tr('Refresh')))
 
-        font = tkfont.Font(root=bar, font=(self._F, 9))       # at 100 %, and of this style: the other one is reworded too
-
-        def even():
-            """The three lists as wide as the widest; where the words of a language leave no room for that, nearly."""
-            most, zero = colours.cget('width'), font.measure('0')
-            room = popup_width(self._cols) - 38 - 214                 # 214: arrows, frames, switch, tick and gaps
-            room -= sum(font.measure(tr(word)) for word in ('Used', 'Left', 'Startup')) + zero * (2 * same() + most)
-            pair = (most, most) if wide or 2 * zero * most <= room else (10, 10) if 20 * zero <= room else (7, 10)
-            for box, width in zip((style, theme), pair):
-                box.configure(width=width)
-        self._worded(even)
-        add = self._framed(item(), '', lambda: self._add_menu(add))
+        foot = tk.Frame(panel, bg=C['card'])
+        foot.grid(row=panel.grid_size()[1], column=0, columnspan=2, sticky='ew', pady=(8,0))
+        same = lambda: max(12, len(tr('Add')) + 2, len(tr('Refresh')))
+        self._refresh_btn = again = self._framed(foot, '', self._check_again)
+        self._worded(lambda: self._button_text(again, tr('Refresh'), same()))
+        self._add_btn = add = self._framed(foot, '', lambda: self._add_menu(add))
+        add.master.pack_configure(side='left')
         self._worded(lambda: self._button_text(add, tr('Add') + ' ▾', same()))
         self._hover_help(add, 'Show another service, or connect an API')
-        self._refresh_btn = again = self._framed(item(), '', self._check_again)
-        self._worded(lambda: self._button_text(again, tr('Refresh'), same()))
+
+    _settings_open = False
+
+    def _toggle_settings(self):
+        if not self._close_settings():
+            self._settings_open = True
+            if self._office:
+                self._office.close()
+            self._place_settings()
+
+    def _place_settings(self):
+        """Show or hide the panel of the style on screen, as `_settings_open` says."""
+        if self._settings_open:
+            # under the header; its right edge is the one of the language list
+            self._panel.place(relx=1, x=-self._px(54), y=self._px(40), anchor='ne')
+            self._panel.lift()
+            self._panel.focus_set()                      # for Escape
+        else:
+            self._panel.place_forget()
+
+    def _close_settings(self):
+        """True if the panel was open."""
+        was, self._settings_open = self._settings_open, False
+        self._close_add()
+        self._place_settings()
+        return was
+
+    def _clicked_popup(self, event):
+        """A click beside the Add list closes it, a click beside the settings closes them."""
+        self._close_add()
+        inside = str(event.widget)
+        if self._settings_open and event.widget is not self._settings_btn and \
+                inside != str(self._panel) and not inside.startswith(str(self._panel) + '.'):
+            self._close_settings()
+
+    def _height(self):
+        """What the style on screen needs: its cards, or the settings where those are taller."""
+        return max(self._outer.winfo_reqheight(), self._px(40 + 10) + self._panel.winfo_reqheight())
 
     def _hidden(self):
         return [k for k in SERVICES if k not in self._shown()]
 
     def _add_menu(self, button):
-        """The services without a card, listed above the button; a click brings one back."""
+        """The services without a card, listed at the button; a click brings one back."""
         if self._close_add() or time.monotonic() - self._add_closed < .3:
             return                   # a second click on Add only closes the list
         C = self._C
@@ -1920,14 +1947,16 @@ class App:
             row.bind('<Enter>', lambda _e, paint=paint: paint(True))
             row.bind('<Leave>', lambda _e, paint=paint: paint(False))
             for part in (row, name, side):
-                part.bind('<ButtonRelease-1>', lambda _e, command=command: (self._close_add(), command()))
+                part.bind('<ButtonRelease-1>', lambda _e, command=command: (self._close_settings(), command()))
         screens.scale_tree(win, self._scale)
         win.update_idletasks()
         frame = button.master
         width = max(frame.winfo_width(), win.winfo_reqwidth())
         x = min(frame.winfo_rootx(), self._pop.winfo_rootx() + self._W - width - 8)
-        win.geometry(f'{width}x{win.winfo_reqheight()}+{x}'
-                     f'+{frame.winfo_rooty() - win.winfo_reqheight() - 3}')
+        height, y = win.winfo_reqheight(), frame.winfo_rooty() + frame.winfo_height() + 3
+        if y + height > self._work_area()[3]:            # no room below the button
+            y = max(self._work_area()[1], frame.winfo_rooty() - height - 3)
+        win.geometry(f'{width}x{height}+{x}+{y}')
         win.bind('<Escape>', lambda _e: self._close_add())
         win.bind('<FocusOut>', lambda _e: self._close_add())
         win.focus_force()
@@ -2022,7 +2051,9 @@ class App:
             t.update_idletasks()
             left, _top, right, _bottom = self._work_area()
             x = max(left, min(widget.winfo_rootx(), right - t.winfo_reqwidth() - 8))
-            y = widget.winfo_rooty() - t.winfo_reqheight() - 4   # above: the row is at the bottom
+            y = widget.winfo_rooty() - t.winfo_reqheight() - 4
+            if y < _top:                             # no room above
+                y = widget.winfo_rooty() + widget.winfo_height() + 4
             t.geometry(f'+{x}+{y}')
             t.deiconify()
             self._tip_job = self._root.after(150, watch)
@@ -2477,6 +2508,7 @@ class App:
         views = [{**parts, '_C': worn, '_pixel': name == 'Pixel'}
                  for name, (parts, worn) in self.__dict__.get('_views', {}).items()
                  if parts['_outer'] is not self._outer]
+        heights = {}
         try:
             for view in (kept, *views):
                 self.__dict__.update(view)
@@ -2486,10 +2518,11 @@ class App:
                 self._sync_cards()
                 self._refresh()
                 self._pop.update_idletasks()         # the style on screen is drawn first
+                heights[self._pixel] = self._height()
         finally:
             self.__dict__.update(kept)
         self._show_update()
-        self._need = {**self._need, **{v['_pixel']: v['_outer'].winfo_reqheight() for v in views}}
+        self._need = {**self._need, **heights}
         self._renew_tokens(words=True)
         self._fit_height()
 
@@ -2507,6 +2540,7 @@ class App:
             self._office = None
             self._build_content()
         self._renew_tokens()
+        self._place_settings()
 
     def _logo(self):
         logo = load_logo(self._px(28))
@@ -2678,7 +2712,7 @@ class App:
             self._show()
         if self._office:
             self._office.close()
-        self._close_add()
+        self._close_settings()
         self._name_tokens(True)
         self._pop.update_idletasks()                     # the click is answered before the chart is drawn
         self._tokens = self._chart()
@@ -2756,7 +2790,7 @@ class App:
 
     def _hide(self):
         self._visible = False
-        self._close_add()
+        self._close_settings()
         self._close_tip()
         for box in self._combos:                # an open list would stay on the screen as well
             if box.winfo_exists():

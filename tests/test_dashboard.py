@@ -9,7 +9,7 @@ import tempfile
 from types import SimpleNamespace
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import collectors
 import office_dashboard as ui
@@ -1235,19 +1235,36 @@ class WidgetLayout(unittest.TestCase):
             broken = widget.load_cfg()
             self.assertEqual((broken['use'], broken['parked']), ('', []))
 
-    def test_the_lists_of_the_bottom_row_are_equally_wide(self):
+    def test_the_settings_open_under_their_button_and_close_again(self):
         a = self.app
-        for key in ('codex', 'cursor', 'mistral'):
-            a.S['services'][key]['enabled'] = False        # two columns, the tightest row
-        a._orchestra = False
-        a._relayout()
+        click = lambda w: a._clicked_popup(Mock(widget=w))
         for style in widget.STYLES:
             a.S['style'] = style
             a._rebuild()
+            self.assertEqual(a._panel.winfo_manager(), '')
+            a._settings_btn.invoke()
+            self.assertEqual(a._panel.winfo_manager(), 'place')
             a._pop.update_idletasks()
-            items = [w.winfo_children()[-1] for w in a._settings_row.winfo_children()]
-            wide = [w.winfo_reqwidth() for w in items]
-            self.assertEqual((len(set(wide[:3])), wide[-2]), (1, wide[-1]), (style, wide))
+            lists = [w for w in a._panel.winfo_children() if isinstance(w, widget.ttk.Combobox)]
+            self.assertEqual((len(lists), len({w.winfo_reqwidth() for w in lists})), (3, 1))
+            self.assertEqual(a._add_btn.master.winfo_reqwidth(), a._refresh_btn.master.winfo_reqwidth())
+            for w in (a._panel, lists[0], a._refresh_btn, a._settings_btn):      # the button closes by its command
+                click(w)
+                self.assertTrue(a._settings_open)
+            click(a._grid)
+            self.assertEqual((a._settings_open, a._panel.winfo_manager()), (False, ''))
+            a._settings_btn.invoke()
+            a._settings_btn.invoke()
+            self.assertEqual((a._settings_open, a._panel.winfo_manager()), (False, ''))
+        with patch.object(widget, 'save_cfg'):
+            a._settings_btn.invoke()                     # another style keeps the settings open, in its own look
+            old = a._panel
+            a._sv.set(next(s for s in widget.STYLES if s != a.S['style']))
+            a._on_style()
+            self.assertIsNot(a._panel, old)
+            self.assertEqual(a._panel.winfo_manager(), 'place')
+        a._relayout()
+        self.assertEqual((a._settings_open, a._panel.winfo_manager()), (False, ''))
 
     def test_every_box_has_the_same_height(self):
         a = self.app
@@ -1438,6 +1455,8 @@ class WidgetLayout(unittest.TestCase):
         a._park()                                            # drawn, but off the screen
         a._root.update()
         a._visible = True
+        a._settings_btn.invoke()                             # the words are in the settings
+        a._root.update()
         def wait(done, limit=3):
             end = time.monotonic() + limit
             while not done() and time.monotonic() < end:
@@ -1460,19 +1479,6 @@ class WidgetLayout(unittest.TestCase):
             self.assertIsNone(a._tip_job)
             parked = time.monotonic() + .3
             wait(lambda: time.monotonic() > parked)          # let the delayed parking finish
-
-    def test_the_settings_fit_on_one_row(self):
-        a = self.app
-        for style in widget.STYLES:
-            for n in (0, 2, 4, 5):
-                for i, key in enumerate(widget.SERVICES):
-                    a.S['services'][key]['enabled'] = i < n
-                a.S['style'] = style
-                a._apply_style()
-                a._relayout()
-                a._pop.update_idletasks()
-                self.assertEqual(a._settings_row.grid_size()[1], 1)
-                self.assertLessEqual(a._settings_row.winfo_reqwidth(), a._W - 38)
 
     def test_no_text_is_cut_beside_the_orchestra_panel_in_any_language(self):
         a = self.app

@@ -58,7 +58,7 @@ def main(counts=range(0, 13)):
                 p = app._pop
                 x, y, w, h = p.winfo_rootx(), p.winfo_rooty(), p.winfo_width(), p.winfo_height()
                 ImageGrab.grab((x, y, x + w, y + h)).save(OUT / f'{n}-{style}-{show}.png')
-                sizes.setdefault(n, {})[style] = (w, h, app._settings_row.winfo_reqwidth())
+                sizes.setdefault(n, {})[style] = (w, h, app._panel.winfo_reqwidth())
     app._root.destroy()
     (OUT / 'index.html').write_text(PAGE.replace('MAX', str(max(counts))), encoding='utf-8')
     print(json.dumps(sizes))
