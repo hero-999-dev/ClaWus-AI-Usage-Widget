@@ -144,10 +144,21 @@ def _folders():
     """(service, folder with its logs) of every account. The counting process is told the additional ones by share_accounts(),
     and the services and accounts that are switched off: their logs are not opened."""
     bases, off = _bases(), _off()
-    more = collectors.ACCOUNTS or json.loads(os.environ.get('CLAWUS_ACCOUNTS') or '{}')
     return list(dict.fromkeys([*((key, path) for key, path in bases.items() if key not in off),
                                *((collectors.base(key), Path(folder) / bases[collectors.base(key)].name)
-                                 for key, folder in dict(more).items() if key not in off)]))
+                                 for key, folder in _accounts().items()
+                                 if folder and key not in off and collectors.base(key) in bases)]))      # without one it has no logs of its own
+
+
+def _accounts():
+    return dict(collectors.ACCOUNTS or json.loads(os.environ.get('CLAWUS_ACCOUNTS') or '{}'))
+
+
+def _homes(service, usual):
+    """The folders of OpenCode's or Hermes' accounts that are not switched off; `usual`: those of the first one."""
+    off = _off()
+    return [*(usual if service not in off else []), *(Path(folder) for key, folder in _accounts().items()
+                                                     if folder and key not in off and collectors.base(key) == service)]
 
 
 def _off():
@@ -156,12 +167,12 @@ def _off():
 
 def _whole_off(service):
     """Whether a service is switched off with all its accounts."""
-    more = collectors.ACCOUNTS or json.loads(os.environ.get('CLAWUS_ACCOUNTS') or '{}')
-    return {service, *(key for key in more if collectors.base(key) == service)} <= _off()
+    return {service, *(key for key in _accounts() if collectors.base(key) == service)} <= _off()
 
 
 def share_accounts(off=()):
-    return {**os.environ, 'CLAWUS_ACCOUNTS': json.dumps(collectors.ACCOUNTS), 'CLAWUS_OFF': json.dumps(sorted(off))}
+    own = collectors.own_folder('opencode')
+    return {**os.environ, **({'XDG_DATA_HOME': own} if own else {}), 'CLAWUS_ACCOUNTS': json.dumps(collectors.ACCOUNTS), 'CLAWUS_OFF': json.dumps(sorted(off))}
 
 
 def _ledgers():
@@ -171,18 +182,17 @@ def _ledgers():
 
 
 def _opencode_files():
-    """OpenCode's databases: its own, one per release channel, or the one OPENCODE_DB names."""
-    base = Path(os.environ.get('XDG_DATA_HOME') or collectors.HOME / '.local' / 'share') / 'opencode'
-    named = os.environ.get('OPENCODE_DB')
-    return sorted({*base.glob('opencode*.db'), *([base / named] if named and named != ':memory:' else [])})
+    """OpenCode's databases, those of every account."""
+    return list(dict.fromkeys(path for home in _homes('opencode', [collectors.login_folder('opencode')])
+                              for path in collectors.opencode_databases(home)))
 
 
 def _hermes_files():
-    """The database of Hermes and those of its profiles."""
+    """The databases of Hermes' accounts and those of their profiles."""
     local = Path(os.environ.get('LOCALAPPDATA') or collectors.HOME / 'AppData' / 'Local')
     bases = ([Path(os.environ['HERMES_HOME'])] if os.environ.get('HERMES_HOME') else
              [local / ('hermes' + os.environ.get('HERMES_DATA_DIR_SUFFIX', '')), collectors.HOME / '.hermes'])
-    return [path for base in bases for path in (base / 'state.db', *sorted(base.glob('profiles/*/state.db')))]
+    return [path for base in dict.fromkeys(_homes('hermes', bases)) for path in (base / 'state.db', *sorted(base.glob('profiles/*/state.db')))]
 
 
 def _codex_models():

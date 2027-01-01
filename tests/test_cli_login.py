@@ -10,7 +10,7 @@ import unittest
 import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
@@ -170,7 +170,7 @@ class Accounts(unittest.TestCase):
         self.folder = Path(tempfile.mkdtemp(dir=widget.HERE))
         (self.folder / '.credentials.json').write_text(json.dumps({'claudeAiOauth': {'accessToken': 'second'}}))
         (self.folder / '.claude.json').write_text(json.dumps({'oauthAccount': {'organizationRateLimitTier': 'x_max_20x'}}))
-        for cache in (collectors._remote_cache, collectors._codex_cache):
+        for cache in (collectors._remote_cache, collectors._codex_cache, collectors._mistral_cache):
             self.addCleanup(cache.update, dict(cache))
         self.addCleanup(self.tidy)
         collectors.use_folder('claude-2', str(self.folder))
@@ -233,6 +233,59 @@ class Accounts(unittest.TestCase):
         self.assertEqual(calls, [(['codex.exe', 'login'], str(new))])
         self.assertTrue(new.is_dir())
 
+    def test_another_copilot_never_borrows_a_sign_in(self):
+        home = self.folder / 'copilot'
+        home.mkdir()
+        collectors.use_folder('copilot-2', str(home))
+        with patch.dict(os.environ, {'GH_TOKEN': 'x', 'GITHUB_TOKEN': 'x', 'COPILOT_GITHUB_TOKEN': 'x'}):
+            env = collectors.account_environment('copilot-2')
+        self.assertEqual((env['COPILOT_HOME'], [k for k in env if k in ('GH_TOKEN', 'GITHUB_TOKEN', 'COPILOT_GITHUB_TOKEN')]), (str(home), []))
+        (home / 'config.json').write_text('// written at every start\n{}')
+        import sandbox
+        with patch.object(collectors, 'program', return_value='copilot.exe'), patch('subprocess.Popen') as run:
+            self.assertEqual(sandbox.copilot_live('copilot-2'), {'signed_out': True})
+            run.assert_not_called()
+            self.assertEqual(collectors.login_gap('copilot-2', {'signed_out': True}), 'login')
+        self.assertIsNone(collectors.login_state()['copilot-2'])
+        (home / 'config.json').write_text('{"lastLoggedInUser": {"host": "https://github.com", "login": "made-up"}}')
+        self.assertTrue(collectors.has_login('copilot-2', str(home)))
+        self.assertIsNotNone(collectors.login_state()['copilot-2'])
+
+        def answers(kind):
+            said = b''.join(b'Content-Length: %d\r\n\r\n' % len(b) + b for b in (json.dumps(x).encode() for x in (
+                {'id': 1, 'result': {'isAuthenticated': True, 'authType': kind}},
+                {'id': 2, 'result': {'quotaSnapshots': {'premium_interactions': {'remainingPercentage': 75}}}})))
+            proc = MagicMock(stdout=io.BytesIO(said))
+            proc.poll.return_value = 0
+            with patch.object(collectors, 'program', return_value='copilot.exe'), patch('subprocess.Popen', return_value=proc) as run:
+                return sandbox.copilot_live('copilot-2'), run.call_args.kwargs['env']['COPILOT_HOME']
+        self.assertEqual(answers('gh-cli'), ({'signed_out': True}, str(home)))
+        self.assertEqual(answers('user')[0]['month']['pct'], 25)
+
+    def test_another_mistral_uses_its_own_key(self):
+        import api_usage
+        kept, seen = {}, []
+        ring = type('R', (), {'get_password': lambda s, n, u: kept.get(n), 'set_password': lambda s, n, u, v: kept.update({n: v}),
+                              'delete_password': lambda s, n, u: kept.pop(n)})()
+        collectors.use_folder('mistral-2', '')
+
+        def response(req, timeout):
+            seen.append(req.get_header('Authorization'))
+            r = io.BytesIO(json.dumps({'vibe_budget': {'initial_budget': 10, 'usage_percentage': 40}}).encode())
+            r.headers = {}
+            return r
+        with patch.object(api_usage, '_ring', lambda: ring), patch.object(collectors, '_response', response):
+            self.assertIsNone(collectors.mistral_usage(key='mistral-2'))
+            self.assertEqual(collectors.login_gap('mistral-2', None), 'login')
+            api_usage.keep_account_key('mistral-2', 'made-up-mistral-key')
+            self.assertNotIn('made-up', str(kept))
+            self.assertEqual(collectors.mistral_usage(key='mistral-2')['month']['pct'], 40)
+            api_usage.keep_account_key('mistral-2', None)
+        self.assertEqual((set(seen), kept), ({'Bearer made-up-mistral-key'}, {}))
+        self.assertNotEqual((collectors._mistral_cache['data'] or {}).get('month', {}).get('pct'), 40)
+        import token_usage
+        self.assertEqual(len([1 for name, _ in token_usage._folders() if name == 'mistral']), 1)
+
     def test_no_folder_is_read_twice(self):
         self.assertTrue(collectors.folder_taken('claude-3', str(self.folder)))
         self.assertTrue(collectors.folder_taken('claude', str(self.folder)))
@@ -254,14 +307,16 @@ class Accounts(unittest.TestCase):
         def load(**changed):
             data = {'schema': widget.SCHEMA, 'computer': widget.this_computer(), 'icon': 'claude-2', 'services': {
                 'claude-2': {'name': 'Work', 'folder': str(self.folder), 'enabled': True},
-                'claude-3': {'name': 'No folder'}}, **changed}
+                'claude-3': {'name': 'No folder'}, 'copilot-2': {'name': 'No folder'}, 'cursor-2': {'name': 'Cursor B'},
+                'mistral-2': {'name': 'Mistral B'}, 'antigravity-2': {'name': 'Cannot be'}}, **changed}
             (widget.HERE / 'settings.json').write_text(json.dumps(data))
             return widget.load_cfg()
         s = load()
         self.assertEqual(list(widget.SERVICES)[:3], ['claude', 'claude-2', 'codex'])
         self.assertEqual((widget.SERVICES['claude-2']['name'], s['icon'], s['services']['claude-2']['plan']), ('Work', 'claude-2', 'Max 20x'))
-        self.assertNotIn('claude-3', s['services'])
-        self.assertEqual(collectors.ACCOUNTS, {'claude-2': str(self.folder)})
+        for key in ('claude-3', 'copilot-2', 'antigravity-2'):
+            self.assertNotIn(key, s['services'])
+        self.assertEqual(collectors.ACCOUNTS, {'claude-2': str(self.folder), 'cursor-2': '', 'mistral-2': ''})
         s = load(computer='another')
         self.assertNotIn('claude-2', s['services'])
         self.assertEqual((collectors.ACCOUNTS, s['icon']), ({}, 'all'))

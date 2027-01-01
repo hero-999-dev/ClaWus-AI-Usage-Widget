@@ -406,6 +406,28 @@ def unseal(name, text):
     return _crypt('CryptUnprotectData', base64.b64decode(text, validate=True), name).decode()
 
 
+def good_key(key):
+    return 16 <= len(key) <= 500 and key.isascii() and key.isprintable() and ' ' not in key
+
+
+# The key of another Mistral account with a card of its own ('mistral-2'). It has nothing to do with the API page.
+ACCOUNT = 'ClaWus account '
+
+
+def account_key(name):
+    text = _ring().get_password(ACCOUNT + name, name)
+    return unseal('account ' + name, text) if text else None
+
+
+def keep_account_key(name, key):
+    """None deletes it. Raises when Windows refuses."""
+    ring = _ring()
+    if ring.get_password(ACCOUNT + name, name) is not None:      # over an old one the library would keep a copy of it
+        ring.delete_password(ACCOUNT + name, name)
+    if key:
+        ring.set_password(ACCOUNT + name, name, seal('account ' + name, key))
+
+
 class Store:
     """The connected providers and their last readings: {name: {'days', 'at', 'until', 'limit', 'budget', ...}}."""
 
@@ -441,7 +463,7 @@ class Store:
     def connect(self, name, key, label=''):
         """Try the key; it is kept only when the provider answers it. `label`: the user's name for this organization."""
         key = key.strip()
-        if not 16 <= len(key) <= 500 or not key.isascii() or not key.isprintable() or ' ' in key:
+        if not good_key(key):
             self.failed[name] = 'refused'
             self.version += 1
         else:

@@ -24,10 +24,21 @@ NAME = 'ClaWus Cursor '     # and the number of the part: the Credential Manager
 PART, PARTS = 1000, 4
 WAIT, PAUSE = 300, 2        # seconds: how long the browser may take, and between two questions
 
-state = ''                  # '' | 'waiting' | 'failed' | 'store'
-_run = None                 # the sign-in that counts; an older one is dropped
+# Every account ('cursor', 'cursor-2', …) has its own, by its key.
+_states = {}                # 'waiting' | 'failed' | 'store'
+_runs = {}                  # the sign-in that counts; an older one is dropped
+_kept = {}                  # is a token kept? missing: look again
 _lock = threading.Lock()
-_kept = None                # is a token kept? None: look again
+
+
+def state(key='cursor'):
+    """'' | 'waiting' | 'failed' | 'store'"""
+    return _states.get(key, '')
+
+
+def _entry(key, n):
+    _, _, number = key.partition('-')
+    return f'{NAME}{number}-{n}' if number else f'{NAME}{n}'
 
 
 def _vault():
@@ -35,85 +46,81 @@ def _vault():
     return api_usage
 
 
-def token():
+def token(key='cursor'):
     """The kept token, or None."""
     try:
         api = _vault()
         ring, text = api._ring(), ''
         for n in range(PARTS):
-            part = ring.get_password(f'{NAME}{n}', 'cursor')
+            part = ring.get_password(_entry(key, n), 'cursor')
             if not part:
                 break
             text += part
-        return api.unseal('cursor sign-in', text) if text else None
+        return api.unseal(key + ' sign-in', text) if text else None
     except Exception:
         return None
 
 
-def signed():
+def signed(key='cursor'):
     """Is a sign-in kept? Remembered, because the cards ask often and Windows answers slowly."""
-    global _kept
-    if _kept is None:
-        _kept = bool(token())
-    return _kept
+    if key not in _kept:
+        _kept[key] = bool(token(key))
+    return _kept[key]
 
 
-def _drop():
-    global _kept
-    _kept = None
+def _drop(key):
+    _kept.pop(key, None)
     ring = _vault()._ring()
     for n in range(PARTS):
-        if ring.get_password(f'{NAME}{n}', 'cursor') is not None:
-            ring.delete_password(f'{NAME}{n}', 'cursor')
+        if ring.get_password(_entry(key, n), 'cursor') is not None:
+            ring.delete_password(_entry(key, n), 'cursor')
 
 
-def _keep(value):
-    global _kept
+def _keep(key, value):
     api = _vault()
-    text = api.seal('cursor sign-in', value)
+    text = api.seal(key + ' sign-in', value)
     if len(text) > PART * PARTS:
         raise ValueError('too long')
-    _drop()
+    _drop(key)
     ring = api._ring()
     try:
         for n in range(0, len(text), PART):
-            ring.set_password(f'{NAME}{n // PART}', 'cursor', text[n:n + PART])
+            ring.set_password(_entry(key, n // PART), 'cursor', text[n:n + PART])
     except Exception:
-        _drop()
+        _drop(key)
         raise
-    _kept = None                                         # a look in between saw only a part
+    _kept.pop(key, None)                                 # a look in between saw only a part
 
 
-def sign_out():
+def sign_out(key='cursor'):
     """Forget the sign-in on this computer. False if Windows would not delete it."""
-    global state, _run
     with _lock:
-        _run, state = None, ''
+        _runs.pop(key, None)
+        _states.pop(key, None)
         try:
-            _drop()
+            _drop(key)
             return True
         except Exception as exc:
-            collectors._dbg(f'cursor sign-in: not deleted: {type(exc).__name__}')
-            state = 'store'
+            collectors._dbg(f'{key} sign-in: not deleted: {type(exc).__name__}')
+            _states[key] = 'store'
             return False
 
 
-def cancel():
-    global state, _run
+def cancel(key='cursor'):
     with _lock:
-        _run, state = None, ''
+        _runs.pop(key, None)
+        _states.pop(key, None)
 
 
-def start(done=lambda: None):
+def start(done=lambda: None, key='cursor'):
     """Open Cursor's page in the browser and wait for it in the background. `done` is called at the end."""
-    global state, _run
     verifier = secrets.token_urlsafe(32)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
     name = str(uuid.uuid4())
     with _lock:
-        _run, state = name, 'waiting'
+        _runs[key], _states[key] = name, 'waiting'
     webbrowser.open(f'{PAGE}?challenge={challenge}&uuid={name}&mode=login')
-    threading.Thread(target=_wait, args=(name, verifier, done), daemon=True).start()
+    threading.Thread(target=_wait, args=(name, verifier, done, key), daemon=True).start()
 
 
 def _ask(name, verifier):
@@ -135,24 +142,24 @@ def _ask(name, verifier):
     return value
 
 
-def _wait(name, verifier, done):
-    global state, _run
+def _wait(name, verifier, done, key='cursor'):
     end, value, wrong = time.monotonic() + WAIT, None, 'failed'
     try:
-        while not value and _run == name and time.monotonic() < end:
+        while not value and _runs.get(key) == name and time.monotonic() < end:
             time.sleep(PAUSE)
             value = _ask(name, verifier)
     except Exception as exc:                             # never its text: the address holds the secret
-        collectors._dbg(f'cursor sign-in: {type(exc).__name__} {getattr(exc, "code", "")}')
+        collectors._dbg(f'{key} sign-in: {type(exc).__name__} {getattr(exc, "code", "")}')
     with _lock:
-        if _run != name:                                 # cancelled, or begun again
+        if _runs.get(key) != name:                       # cancelled, or begun again
             return
         if value:
             try:
-                _keep(value)
+                _keep(key, value)
                 wrong = ''
             except Exception as exc:
-                collectors._dbg(f'cursor sign-in: not kept: {type(exc).__name__}')
+                collectors._dbg(f'{key} sign-in: not kept: {type(exc).__name__}')
                 wrong = 'store'
-        _run, state = None, wrong
+        del _runs[key]
+        _states[key] = wrong
     done()

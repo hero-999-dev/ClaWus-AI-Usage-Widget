@@ -1,5 +1,5 @@
 ; ClaWus setup. Build:
-;   makensis /INPUTCHARSET UTF8 /DVERSION=3.2.2 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
+;   makensis /INPUTCHARSET UTF8 /DVERSION=3.3.0 /DSOURCE=<folder with ClaWus.exe and _internal> /DOUT=<setup.exe> ClaWus.nsi
 ; For the current user only, so no administrator rights. An update keeps settings.json.
 Unicode true
 !include MUI2.nsh
@@ -154,6 +154,23 @@ SectionEnd
   !insertmacro ForgetKey "${NAME}-5"
 !macroend
 
+!macro ForgetEntry NAME
+  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"${NAME}"'
+  Pop $0
+!macroend
+
+!macro ForgetCursor ACCOUNT
+  !insertmacro ForgetEntry "ClaWus Cursor ${ACCOUNT}0"
+  !insertmacro ForgetEntry "ClaWus Cursor ${ACCOUNT}1"
+  !insertmacro ForgetEntry "ClaWus Cursor ${ACCOUNT}2"
+  !insertmacro ForgetEntry "ClaWus Cursor ${ACCOUNT}3"
+!macroend
+
+!macro ForgetAccount NUMBER
+  !insertmacro ForgetCursor "${NUMBER}-"
+  !insertmacro ForgetEntry "ClaWus account mistral-${NUMBER}"
+!macroend
+
 Section Uninstall
   !insertmacro CLOSE_APP
   RMDir /r "$INSTDIR\_internal"
@@ -174,14 +191,11 @@ Section Uninstall
   !insertmacro ForgetKeys together
   !insertmacro ForgetKeys vercel
   !insertmacro ForgetKeys xai
-  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus Cursor 0"'      ; the sign-in to Cursor
-  Pop $0
-  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus Cursor 1"'
-  Pop $0
-  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus Cursor 2"'
-  Pop $0
-  nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:"ClaWus Cursor 3"'
-  Pop $0
+  !insertmacro ForgetCursor ""                         ; the sign-ins to Cursor, and the keys of more Mistral accounts
+  !insertmacro ForgetAccount 2
+  !insertmacro ForgetAccount 3
+  !insertmacro ForgetAccount 4
+  !insertmacro ForgetAccount 5
   StrCpy $2 no
   ${If} ${FileExists} "$INSTDIR\clawus-tokens.db"
   ${AndIf} ${Cmd} `MessageBox MB_YESNO|MB_ICONQUESTION "$(Keep)" /SD IDNO IDYES`

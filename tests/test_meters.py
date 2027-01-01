@@ -172,7 +172,7 @@ class Quotas(unittest.TestCase):
         with patch.object(c,'_urlopen',side_effect=AssertionError('unexpected network')) as http,\
              patch.object(c,'_agy_cli_usage') as cli, patch.object(c,'_copilot_live') as cop:
             notices=[]
-            data=c.collect_all({k:False for k in ('claude','codex','mistral','cursor','antigravity','copilot')},notices.append)
+            data=c.collect_all({k:False for k in ('claude','codex','mistral','cursor','antigravity','copilot','opencode','hermes')},notices.append)
             self.assertFalse(data)
             self.assertTrue(notices)
             self.assertEqual(notices[0]['providers']['google']['status'],'disabled')

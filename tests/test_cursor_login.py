@@ -24,8 +24,8 @@ class SignIn(unittest.TestCase):
         import api_usage
         self.ring, self.opened, self.asked, self.log = Ring(), [], [], []
         for p in (mock.patch.object(api_usage, '_ring', lambda: self.ring), mock.patch.object(cursor_login, 'PAUSE', 0),
-                  mock.patch.object(cursor_login, 'state', ''), mock.patch.object(cursor_login, '_run', None),
-                  mock.patch.object(cursor_login, '_kept', None),
+                  mock.patch.object(cursor_login, '_states', {}), mock.patch.object(cursor_login, '_runs', {}),
+                  mock.patch.object(cursor_login, '_kept', {}),
                   mock.patch.object(cursor_login.webbrowser, 'open', self.opened.append),
                   mock.patch.object(collectors, '_dbg', self.log.append)):
             p.start()
@@ -33,7 +33,7 @@ class SignIn(unittest.TestCase):
 
     def test_the_card_knows_whether_a_sign_in_is_kept(self):
         self.assertFalse(sandbox.signed())
-        cursor_login._keep(TOKEN)
+        cursor_login._keep('cursor', TOKEN)
         self.assertTrue(sandbox.signed())
         with mock.patch.object(cursor_login, 'token') as look:               # remembered, not read again
             self.assertTrue(sandbox.signed())
@@ -55,14 +55,14 @@ class SignIn(unittest.TestCase):
         done = mock.Mock()
         with mock.patch.object(collectors, '_response', answer), mock.patch.object(cursor_login.threading, 'Thread') as thread:
             cursor_login.start(done)
-            self.assertEqual(cursor_login.state, 'waiting')
+            self.assertEqual(cursor_login.state(), 'waiting')
             call = thread.call_args.kwargs
             call['target'](*call['args'])
         return done
 
     def test_a_confirmed_sign_in_is_kept_encrypted_and_read_back(self):
         self.go(404, 404, {'accessToken': TOKEN, 'refreshToken': 'the-long-one', 'authId': 'x'}).assert_called_once_with()
-        self.assertEqual((cursor_login.state, cursor_login.token(), len(self.asked)), ('', TOKEN, 3))
+        self.assertEqual((cursor_login.state(), cursor_login.token(), len(self.asked)), ('', TOKEN, 3))
         kept = str(self.ring)
         self.assertNotIn('made-up', kept)
         self.assertNotIn('the-long-one', kept)
@@ -84,17 +84,31 @@ class SignIn(unittest.TestCase):
     def test_a_refusal_or_another_answer_keeps_nothing(self):
         for answer in (403, {}, {'accessToken': 'line\nbreak-not-a-token'}, []):
             self.go(answer).assert_called_once_with()
-            self.assertEqual((cursor_login.state, cursor_login.token()), ('failed', None))
+            self.assertEqual((cursor_login.state(), cursor_login.token()), ('failed', None))
         self.assertFalse([x for x in self.log if 'verifier' in x or 'break' in x])
 
     def test_the_wait_ends(self):
         with mock.patch.object(cursor_login, 'WAIT', 0):
             self.go()
-        self.assertEqual(cursor_login.state, 'failed')
+        self.assertEqual(cursor_login.state(), 'failed')
 
     def test_a_cancelled_sign_in_is_not_kept(self):
         self.go({'accessToken': TOKEN}, before=cursor_login.cancel).assert_not_called()
-        self.assertEqual((cursor_login.state, cursor_login.token()), ('', None))
+        self.assertEqual((cursor_login.state(), cursor_login.token()), ('', None))
+
+    def test_two_accounts_keep_their_sign_ins_apart(self):
+        cursor_login._keep('cursor', TOKEN)
+        first = dict(self.ring)
+        cursor_login._keep('cursor-2', 'second-' + TOKEN)
+        self.assertEqual({k: v for k, v in self.ring.items() if k in first}, first)
+        self.assertEqual((cursor_login.token(), cursor_login.token('cursor-2')), (TOKEN, 'second-' + TOKEN))
+        with mock.patch.dict(collectors.ACCOUNTS, {'cursor-2': ''}), mock.patch.object(collectors, '_cursor_own', cursor_login.token), \
+                mock.patch.object(collectors, '_cursor_editor_token') as editor:
+            self.assertEqual(collectors._cursor_token('cursor-2'), ('second-' + TOKEN, None))
+            self.assertTrue(cursor_login.sign_out('cursor-2'))
+            self.assertEqual(collectors.cursor_usage(key='cursor-2'), {'signed_out': True})     # never the editor's
+            editor.assert_not_called()
+        self.assertEqual(dict(self.ring), first)
 
     def test_windows_refusing_leaves_no_part(self):
         put, n = self.ring.set_password, []
@@ -106,7 +120,7 @@ class SignIn(unittest.TestCase):
             put(*a)
         with mock.patch.object(self.ring, 'set_password', full):
             self.go({'accessToken': TOKEN})
-        self.assertEqual((cursor_login.state, cursor_login.token()), ('store', None))
+        self.assertEqual((cursor_login.state(), cursor_login.token()), ('store', None))
 
     def test_the_own_sign_in_comes_first(self):
         with mock.patch.object(collectors, '_cursor_own', return_value='own-token-not-real'), \

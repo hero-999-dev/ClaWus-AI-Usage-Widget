@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 3.2.2 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 3.3.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -312,6 +312,8 @@ SERVICES = {
     'mistral': dict(name='Mistral', plans=('Free', 'EDU', 'Pro'), default_plan='Free'),
     'antigravity': dict(name='Antigravity', plans=('Free', 'Pro', 'Ultra'), default_plan='Free'),
     'copilot': dict(name='Copilot', plans=(), default_plan=''),          # it does not say which plan
+    'opencode': dict(name='OpenCode', plans=(), default_plan=''),
+    'hermes': dict(name='Hermes', plans=(), default_plan=''),
 }
 # A service ClaWus cannot read, added by hand under a name of the user's choice. Its key is 'own-1', …
 # and it joins SERVICES when the settings are loaded or when it is saved.
@@ -320,7 +322,7 @@ OWN = dict(name='', plans=(), default_plan='')
 def is_own(key):
     return key.startswith('own-')
 
-# Another account of Claude or Codex: 'claude-2', … with a name and a sign-in folder of its own (collectors.ACCOUNTS).
+# Another account of a service: 'claude-2', … with a name and a sign-in of its own (collectors.SEVERAL, ACCOUNTS).
 base = collectors.base
 
 def is_account(key):
@@ -393,6 +395,9 @@ def _default_service_cfg(key):
         cfg['manual'][w] = dict(pct=0, reset='')
     return cfg
 
+# Their tokens were counted before they had a card: `count` goes on with that until the user has shown the card once.
+LATER = ('opencode', 'hermes')
+
 SCHEMA = 5      # bump to force service defaults to be rebuilt on upgrade
 
 def this_computer():
@@ -440,15 +445,17 @@ def load_cfg():
         if is_own(k) and isinstance(cfg, dict) and cfg.get('name'):
             SERVICES[k] = dict(OWN, name=str(cfg['name']))
         elif is_account(k) and not s['new_here'] and isinstance(cfg, dict) and cfg.get('name') \
-                and isinstance(cfg.get('folder'), str) and cfg['folder']:
-            add_account(k, str(cfg['name']))         # a folder of another computer means nothing here
+                and (base(k) not in collectors.FOLDERS or isinstance(cfg.get('folder'), str) and cfg['folder']):
+            add_account(k, str(cfg['name']))         # a folder or sign-in of another computer means nothing here
     if s['new_here']:                    # start with the services that are signed in on this computer
         found = collectors.installed()
         svc = {k: cfg for k, cfg in svc.items() if is_own(k)}
         svc.update({k: dict(enabled=found.get(k) == 'login') for k in SERVICES if not is_own(k)})
         s['startup'] = False
-    else:                                # Copilot came with 2.22.0: found under Add, not put between the user's cards
-        svc = {'copilot': dict(enabled=False), **svc}
+        for k in LATER:
+            svc[k]['count'] = not svc[k]['enabled']
+    else:                                # came with 2.22.0 and 3.3.0: found under Add, not put between the user's cards
+        svc = {'copilot': dict(enabled=False), **{k: dict(enabled=False, count=True) for k in LATER}, **svc}
     s['services'] = {k: {**_default_service_cfg(k), **(svc.get(k) or {})}
                      for k in SERVICES}
     parked = s['parked'] if isinstance(s['parked'], (list, tuple)) else ()
@@ -466,7 +473,7 @@ def load_cfg():
         s['services'][k].setdefault('manual', {})
         for w, _ in WINDOWS:
             s['services'][k]['manual'].setdefault(w, dict(pct=0, reset=''))
-    for k in [k for k in SERVICES if base(k) in collectors.FOLDERS]:
+    for k in [k for k in SERVICES if base(k) in collectors.FOLDERS or is_account(k)]:
         folder = s['services'][k].get('folder')
         s['services'][k]['folder'] = folder = folder if isinstance(folder, str) else ''
         collectors.use_folder(k, folder)
@@ -628,19 +635,18 @@ def _remote_windows(key, raw):
             for k in ('h5', 'week'):
                 out.setdefault(k, {'na': True, 'note': 'not reported'})
         return out, dict(r, credit=_codex_credits(r.get('credits')))
-    src = {'cursor': 'cursor_remote',
-           'mistral': 'mistral_remote', 'antigravity': 'antigravity_remote', 'copilot': 'copilot_remote'}.get(key)
+    src = collectors.live_key(key)
     if not src:
         return {}, {}
     r = raw.get(src) or {}
-    if key == 'cursor' and r.get('managed_login'):
+    if base(key) == 'cursor' and r.get('managed_login'):
         r = dict(r, signed_out=True)                     # Cursor's program is signed in, ClaWus is not
     if r.get('signed_out'):
         return {w: {'na': True, 'note': SIGN_IN} for w, _ in WINDOWS}, r
     out = {w: r[w] for w, _ in WINDOWS if r.get(w)}
     for w in r.get('na', []):
         out[w] = {'na': True}
-    if key == 'cursor' and r.get('month'):
+    if base(key) == 'cursor' and r.get('month'):
         # Reuse the two unused card slots. The bridge always exports the actual month.
         parts = {s['scope']: s for s in r.get('scoped', []) if isinstance(s, dict) and 'scope' in s}
         for slot, scope, label in (('h5', 'auto', 'Auto'), ('week','api','API'), ('month','all','Total')):
@@ -649,7 +655,7 @@ def _remote_windows(key, raw):
             if r.get('stale') and window:           # the last answer, under ten minutes old
                 age = (time.time() - (r.get('fetched') or 0)) / 60
                 out[slot]['note'] = f'read {max(1, round(age))}m ago'
-    if key == 'copilot' and r.get('month'):              # the same slots; the bridge exports the premium requests
+    if base(key) == 'copilot' and r.get('month'):              # the same slots; the bridge exports the premium requests
         for slot, part, label in (('h5', 'month', 'Premium'), ('week', 'chat', 'Chat'), ('month', 'code', 'Code')):
             out[slot] = dict(r.get(part) or {'na': True, 'note': 'not reported'}, period='month', label=label)
     return out, r
@@ -686,7 +692,7 @@ def rank_limits(key, windows, meta, observed):
                              if key == 'antigravity' else name))
     top = max(filter(fresh, rest), key=lambda r: r['pct'], default=None)
     third = windows.get('month') or {}
-    if key != 'cursor' and top and top['pct'] >= max(CLOSE, third.get('pct') is not None and fresh(third) and third['pct']):
+    if base(key) != 'cursor' and top and top['pct'] >= max(CLOSE, third.get('pct') is not None and fresh(third) and third['pct']):
         rest.remove(top)
         if third.get('pct') is not None:
             rest.append(third)
@@ -714,7 +720,7 @@ def compute_service(key, cfg, now_u, now_l, remote=None):
                 used, lim = pool[0], pool[1]
             note = rw.get('note')
             if reset_l is not None and reset_l <= now_l:
-                if key == 'cursor':
+                if base(key) == 'cursor':
                     res[w] = dict(pct=None, used=None, limit=None, reset_l=None,
                                   na=True, stale=True, note='awaiting next reading')
                     continue
@@ -757,9 +763,9 @@ def compute_service(key, cfg, now_u, now_l, remote=None):
 def _roll_reset(w, reset_l, now_l):
     """The next reset after now for a window whose known reset has passed.
     5-hour windows start with the next message, so their reset is unknown."""
-    if w == 'week':
+    if w in ('day', 'week'):
         while reset_l <= now_l:
-            reset_l += datetime.timedelta(days=7)
+            reset_l += datetime.timedelta(days=7 if w == 'week' else 1)
         return reset_l
     if w == 'month':
         while reset_l <= now_l:
@@ -1569,10 +1575,11 @@ class App:
                             activeforeground=C['accent'], cursor='hand2',
                             command=lambda k=key: self._open_config(k))
         cfg_btn.pack(side='right')
-        if key == 'cursor':
+        if base(key) == 'cursor':
             self._cards[key]['out'] = out = tk.Button(
                 head, bd=0, padx=2, pady=0, font=(self._F,8), fg=C['muted'], bg=C['card'],
-                activebackground=C['card'], activeforeground=C['accent'], cursor='hand2', command=self._cursor_out_click)
+                activebackground=C['card'], activeforeground=C['accent'], cursor='hand2',
+                command=lambda: self._cursor_out_click(key))
             self._worded(lambda: out.config(text=tr('Sign out')))
         self._cards[key]['rows'] = {}
         for w, wlabel in WINDOWS:
@@ -1606,7 +1613,7 @@ class App:
             left = tk.Label(line, font=(self._F,9,'bold'), fg=C['accent'], bg=C['card'], anchor='w', bd=0, pady=0)
             left.pack(side='left', padx=(2,0))
             self._cards[key]['credit'] = line, left
-        if key == 'cursor' or base(key) in cli_login.PROGRAMS:
+        if base(key) == 'cursor' or base(key) in cli_login.PROGRAMS:
             self._cards[key]['ask'] = self._build_sign_in(card, key)
 
     def _build_sign_in(self, card, key):
@@ -1614,22 +1621,28 @@ class App:
         C = self._C
         ask = tk.Frame(card, bg=C['card'])
         title = tk.Label(ask, font=(self._F,10,'bold'), fg=C['text'], bg=C['card'], anchor='w', justify='left')
-        title.pack(fill='x', pady=(2,0))
-        text = tk.Label(ask, font=(self._F,8), fg=C['muted'], bg=C['card'], anchor='w', justify='left')
-        text.pack(fill='x', pady=(2,6))
+        text = tk.Label(ask, font=(self._F,8), fg=C['muted'], bg=C['card'], anchor='w', justify='left',
+                        wraplength=300)         # the window is measured before the card has its width
         foot = tk.Frame(ask, bg=C['card'])
-        foot.pack(fill='x')
-        button = self._framed(foot, '', self._cursor_sign_in if key == 'cursor' else lambda: self._cli_sign_in(key))
-        button.master.pack(side='left')
-        ask.bind('<Configure>', lambda e: [part.config(wraplength=max(1, e.width - 4)) for part in (title, text)])
+        foot.pack(fill='x', pady=(2,0))
+        text.pack(fill='x', pady=(2,0))
+        needs_key = is_account(key) and base(key) == 'mistral'
+        button = self._framed(foot, '', lambda: self._cursor_sign_in(key) if base(key) == 'cursor' else
+                              self._open_config(key) if needs_key else self._cli_sign_in(key))
+        button.master.pack(side='right')                 # beside the title: a card with one row has no height for it below
+        title.pack(in_=foot, side='left', fill='x')
+        foot.lower()
+        ask.bind('<Configure>', lambda e: text.config(wraplength=max(1, e.width - 4)))
 
         def update():
-            state = cursor_login.state
+            state = cursor_login.state(key)
             title.config(text=tr('Waiting for your browser…' if state == 'waiting' else SIGN_IN))
             text.config(text=tr({'waiting': 'Confirm the sign-in on Cursor’s page.',
                                  'failed': 'Cursor did not confirm the sign-in. Try again.',
                                  'store': 'Windows could not store or delete the sign-in.'}.get(
-                                     state, 'Cursor’s page opens in your browser. The sign-in is kept encrypted on this computer.')))
+                                     state, 'Cursor’s page opens in your browser. Sign in there with this account, not the other one.'
+                                     if is_account(key) else
+                                     'Cursor’s page opens in your browser. The sign-in is kept encrypted on this computer.')))
             self._button_text(button, tr('Cancel' if state == 'waiting' else 'Sign in'))
 
         def update_cli():
@@ -1641,12 +1654,18 @@ class App:
                 words = tr('Waiting for your browser…'), tr('Finish the sign-in in the window of {}.', name), tr('Cancel')
             else:
                 words = (tr(SIGN_IN), tr('The sign-in was not finished. Try again.') if state else
-                         tr('{} opens in a window of its own; you sign in through your browser.', name), tr('Sign in'))
+                         tr('{} opens in a window of its own. Choose OpenCode Go there and sign in.' if base(key) == 'opencode' else
+                            '{} opens in a window of its own; you sign in through your browser.', name), tr('Sign in'))
             title.config(text=words[0])
             text.config(text=words[1])
             self._button_text(button, words[2])
-        if key != 'cursor':
-            update = update_cli
+
+        def update_key():
+            title.config(text=tr(SIGN_IN))
+            text.config(text=tr('This account needs a Mistral API key of its own.'))
+            self._button_text(button, tr('Connect'))
+        if base(key) != 'cursor':
+            update = update_key if needs_key else update_cli
         self._worded(update)
         return ask, update
 
@@ -1668,27 +1687,27 @@ class App:
         except RuntimeError:                             # the app is closing
             pass
 
-    def _cursor_sign_in(self):
-        if cursor_login.state == 'waiting':
-            cursor_login.cancel()
+    def _cursor_sign_in(self, key='cursor'):
+        if cursor_login.state(key) == 'waiting':
+            cursor_login.cancel(key)
         else:
-            cursor_login.start(self._cursor_signed)
+            cursor_login.start(lambda: self._cursor_signed(key), key)
         self._refresh_cards()
 
-    def _cursor_signed(self):
+    def _cursor_signed(self, key='cursor'):
         """In the background: the browser is done, or it took too long."""
-        collectors.forget(['cursor'])
+        collectors.forget([key])
         try:
             self._root.after(0, lambda: (self._refresh_cards(), self._rescan_force()))
         except RuntimeError:                             # the app is closing
             pass
 
-    def _cursor_out_click(self):
+    def _cursor_out_click(self, key='cursor'):
         """Sign out on the card: the first click asks, a second one within four seconds does it."""
-        out = self._cards['cursor']['out']
+        out = self._cards[key]['out']
         if out.cget('text') == tr('Sign out?'):
             out.config(text=tr('Sign out'), fg=self._C['muted'])
-            self._cursor_sign_out()
+            self._cursor_sign_out(key=key)
             return
         out.config(text=tr('Sign out?'), fg=self._C['accent'])
 
@@ -1699,9 +1718,9 @@ class App:
                 pass
         self._root.after(4000, back)
 
-    def _cursor_sign_out(self, dialog=None):
-        gone = cursor_login.sign_out()
-        collectors.forget(['cursor'])
+    def _cursor_sign_out(self, dialog=None, key='cursor'):
+        gone = cursor_login.sign_out(key)
+        collectors.forget([key])
         if dialog:
             dialog.destroy()
         self._refresh_cards()
@@ -1924,11 +1943,12 @@ class App:
         found = collectors.installed()
         notes = {'login': 'found', 'program': 'Sign in', None: 'by hand'}
         rows = [(SERVICES[k]['name'], '' if is_own(k) else
-                 tr('Sign in' if k == 'cursor' and found.get(k) != 'login' else
+                 tr('Sign in' if (k == 'cursor' or is_account(k)) and found.get(k) != 'login' else
                     'needs agy' if k == 'antigravity' and found.get(k) == 'program' else notes[found.get(k)]),
-                 lambda k=k: self._add_service(k) if is_own(k) or k in found or k == 'cursor' else self._open_config(k, adding=True))
+                 lambda k=k: self._add_service(k) if is_own(k) or is_account(k) or k in found or k == 'cursor' else
+                 self._open_config(k, adding=True))
                 for k in sorted(self._hidden(), key=lambda k: ('login', 'program').index(found[k]) if k in found else 2)]
-        for k in collectors.FOLDERS:
+        for k in [k for k in SERVICES if k in collectors.SEVERAL]:
             more = self._new_account(k)
             if more and k in self._shown():
                 rows.append((tr('{}: another account', SERVICES[k]['name'].split(' /')[0]), '',
@@ -1987,6 +2007,7 @@ class App:
     def _add_service(self, key):
         before = self.S['services'][key]
         self.S['services'][key] = cfg = dict(copy.deepcopy(before), enabled=True)
+        cfg.pop('count', None)
         if save_cfg(self.S) is False:
             from tkinter import messagebox
             self.S['services'][key] = before
@@ -2104,8 +2125,8 @@ class App:
         if adding:
             draft = self._cfg_drafts.setdefault(key, _default_service_cfg(key))
             draft.update(enabled=True, mode='auto' if is_account(key) else 'manual')
-            if is_account(key):                          # ~/.claude-2, beside the usual ~/.claude
-                draft['folder'] = str(collectors.HOME / (collectors.FOLDERS[base(key)][1] + key[len(base(key)):]))
+            if is_account(key) and base(key) in collectors.FOLDERS:
+                draft['folder'] = collectors.new_folder(key)
 
         top = tk.Frame(dlg, bg=C['bg'])
         top.pack(fill='x', padx=16, pady=(14,8))
@@ -2156,7 +2177,7 @@ class App:
          'The sign-ins and logs of the AI tools you use here. From the logs ClaWus takes only token counts, '
          'limits, times and model names.'),
         ('Asked over the internet',
-         'Anthropic, Mistral and Cursor are asked for your usage with your own sign-in. Codex, Antigravity and '
+         'Anthropic, Mistral, Cursor, OpenCode and Nous (Hermes) are asked for your usage with your own sign-in. Codex, Antigravity and '
          'Copilot are read through their own programs, which ask OpenAI, Google and GitHub. GitHub is asked after the start and then '
          'once a day for a new version. If you connect an API, its provider is asked for your costs once an hour.'),
         ('Shared on this computer',
@@ -2311,20 +2332,38 @@ class App:
                          font=(self._F,8), fg=C['text' if found else 'accent'], bg=C['card'], wraplength=400,
                          justify='left').pack(anchor='w', pady=(0,4))
 
+        if is_account(key) and base(key) == 'mistral' and mode.get() == 'auto':
+            line = tk.Frame(page, bg=C['card'])
+            line.pack(fill='x', pady=(0,2))
+            tk.Label(line, text=tr('API key'), font=(self._F,9), fg=C['text'], bg=C['card']).pack(side='left')
+            self._framed(line, tr('Create a key'), lambda: webbrowser.open(api_usage.PROVIDERS['mistral'][2]))
+            typed = self._cfg_vars['key'] = tk.StringVar(value=cfg.get('typed', ''))
+            typed.trace_add('write', lambda *_: cfg.update(typed=typed.get()))   # the draft's, never saved with the settings
+            field = self._entry(line, typed, 24)
+            field.config(show='•')
+            field.master.pack(side='right', padx=(0,6))
+            said = tr('The key is saved encrypted in the Windows Credential Manager, only on this computer, and is sent only to {}.', 'Mistral')
+            if key in SERVICES and collectors._mistral_key(key):
+                said = tr('A key is saved. Type another one to replace it.') + ' ' + said
+            tk.Label(page, text=said, font=(self._F,8), fg=C['muted'], bg=C['card'], wraplength=400,
+                     justify='left').pack(anchor='w', pady=(0,4))
+
         if is_account(key):
             line = tk.Frame(page, bg=C['card'])
             line.pack(fill='x', pady=(6,4))
-            tk.Label(line, text=tr('Each account has a folder of its own. To use this account in a terminal, set {} to that folder.',
-                                   collectors.FOLDERS[base(key)][0]), font=(self._F,8), fg=C['muted'], bg=C['card'],
+            words = (tr('Each account has a folder of its own. To use this account in a terminal, set {} to that folder.',
+                        'XDG_DATA_HOME, XDG_STATE_HOME' if base(key) == 'opencode' else collectors.FOLDERS[base(key)][0]) if base(key) in collectors.FOLDERS else
+                     tr('This account is signed in only for ClaWus. Removing it here deletes that sign-in from this computer.'))
+            tk.Label(line, text=words, font=(self._F,8), fg=C['muted'], bg=C['card'],
                      wraplength=290 if key in SERVICES else 400, justify='left').pack(side='left')
             if key in SERVICES:
                 self._framed(line, tr('Remove'), lambda: self._remove_own(key))
 
-        if key == 'cursor' and cursor_login.token():
+        if base(key) == 'cursor' and key in SERVICES and cursor_login.token(key):
             line = tk.Frame(page, bg=C['card'])
             line.pack(fill='x', pady=(0,4))
             tk.Label(line, text=tr('Signed in for ClaWus'), font=(self._F,9), fg=C['text'], bg=C['card']).pack(side='left')
-            self._framed(line, tr('Sign out'), lambda: self._cursor_sign_out(self._cfg_dlg))
+            self._framed(line, tr('Sign out'), lambda: self._cursor_sign_out(self._cfg_dlg, key))
 
         windows = plan_windows(key, plan.get())
         if mode.get() == 'manual':
@@ -2386,6 +2425,8 @@ class App:
                 messagebox.showwarning('ClaWus', tr('Give the service a name of its own, up to 20 characters.'),
                                        parent=self._cfg_dlg)
                 return
+        if v['en'].get():
+            cfg.pop('count', None)
         cfg.update(enabled=bool(v['en'].get()), mode=v['mode'].get(), plan=v['plan'].get())
         moved = base(key) in collectors.FOLDERS and cfg.get('folder', '') != self._cfg_drafts[key].get('folder', '')
         if moved:
@@ -2393,6 +2434,11 @@ class App:
             if collectors.folder_taken(key, cfg['folder']):
                 messagebox.showwarning('ClaWus', tr('Another account already uses this folder.'), parent=self._cfg_dlg)
                 return
+        typed = v['key'].get().strip() if 'key' in v else ''
+        if typed and not api_usage.good_key(typed):
+            messagebox.showwarning('ClaWus', tr('The provider did not accept this key. Check that it is complete, still valid and of the right kind.'),
+                                   parent=self._cfg_dlg)
+            return
         try:
             if 'manual' in v:
                 at = time.time()
@@ -2402,6 +2448,13 @@ class App:
                     cfg['manual'][w] = office_dashboard.manual_entry('', '', at)
         except ValueError as exc:
             messagebox.showwarning('ClaWus', tr(str(exc)), parent=self._cfg_dlg)
+            return
+        try:
+            if typed or new and base(key) == 'mistral' and is_account(key):      # one left from before is not this account's
+                api_usage.keep_account_key(key, typed)
+        except Exception as exc:
+            collectors._dbg(f'{key}: key not kept: {type(exc).__name__}')
+            messagebox.showerror('ClaWus', tr('Windows could not store or delete the key.'), parent=self._cfg_dlg)
             return
         self.S['services'][key] = cfg
         if save_cfg(self.S) is False:
@@ -2414,6 +2467,10 @@ class App:
         if new and is_account(key):
             add_account(key, cfg['name'])
             self.S['services'] = {k: self.S['services'][k] for k in SERVICES}
+            if base(key) not in collectors.FOLDERS:
+                collectors.use_folder(key, '')
+            if base(key) == 'cursor':
+                cursor_login.sign_out(key)               # one left from before is not this account's
         elif new:
             SERVICES[key] = dict(OWN, name=cfg['name'])
         renamed = 'name' in v and cfg['name'] != SERVICES[key]['name']
@@ -2427,6 +2484,9 @@ class App:
             if base(key) == 'claude':
                 cfg['plan'] = collectors.claude_plan_info(key)
                 save_cfg(self.S)
+        if typed:
+            collectors.forget_account(key)
+            getattr(self, '_remote', {}).pop(key, None)
         self._scan_generation += 1
         self._cfg_dlg.destroy()
         # Clear old measurements on a source switch. Do not retain disabled readings.
@@ -2441,7 +2501,8 @@ class App:
         self._rescan(force=True)
 
     def _remove_own(self, key):
-        """Forget a service that was added by hand, or another account. The account's folder and sign-in stay."""
+        """Forget a service that was added by hand, or another account. An account's folder stays with the
+        sign-in in it; a sign-in or key that is kept only for ClaWus goes."""
         gone, icon = self.S['services'].pop(key), self.S['icon']
         if icon == key:
             self.S['icon'] = 'all'
@@ -2454,8 +2515,21 @@ class App:
         SERVICES.pop(key, None)
         self.S.get('told', {}).pop(key, None)
         if is_account(key):
-            cli_login.cancel(key)
+            deleted = True
+            if base(key) == 'cursor':
+                deleted = cursor_login.sign_out(key)
+            elif base(key) == 'mistral':
+                try:
+                    api_usage.keep_account_key(key, None)
+                except Exception as exc:
+                    collectors._dbg(f'{key}: key not deleted: {type(exc).__name__}')
+                    deleted = False
+            else:
+                cli_login.cancel(key)
             collectors.drop_account(key)
+            if not deleted:
+                from tkinter import messagebox
+                messagebox.showerror('ClaWus', tr('Windows could not store or delete the sign-in.'), parent=self._pop)
         getattr(self, '_remote', {}).pop(key, None)
         self._scan_generation += 1
         self._relayout()
@@ -2725,7 +2799,7 @@ class App:
 
     def _switched_off(self):
         """The services and accounts without a card: their logs are not read for the token chart either."""
-        return [k for k, cfg in list(self.S['services'].items()) if not cfg.get('enabled', True)]
+        return [k for k, cfg in list(self.S['services'].items()) if not cfg.get('enabled', True) and not cfg.get('count')]
 
     def _chart(self):
         """The chart of this style in the present colours. Built once per style and language."""
@@ -3275,7 +3349,7 @@ class App:
             rank = {'best': 0, 'good': 1, 'avoid': 2}
             shown = self._windows(key)
             if card.get('out'):
-                if cursor_login.signed():
+                if cursor_login.signed(key):
                     card['out'].pack(side='right')
                 else:
                     card['out'].pack_forget()
@@ -3287,6 +3361,8 @@ class App:
                         card['shown'] = SIGN_IN
                         self._place_rows(card, (), '')
                         frame.pack(fill='both', expand=True)
+                        if self._visible:            # the text may need more room than the rows had
+                            self._root.after_idle(self._fit_height)
                     card['dot'].config(bg=NO_READING)
                     continue
                 frame.pack_forget()

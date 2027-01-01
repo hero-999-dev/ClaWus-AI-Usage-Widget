@@ -10,6 +10,7 @@ import json
 import office_bridge
 from cursor_plan import parse_cursor_plan
 import os
+import sqlite3
 import ssl
 import sys
 import time
@@ -36,7 +37,7 @@ def drop_snapshot(key='claude'):
         pass
 
 
-VERSION = '3.2.2'
+VERSION = '3.3.0'
 
 
 LOG_MAX = 256 * 1024                # bytes
@@ -121,15 +122,22 @@ def _response(req, timeout=15):
 HOME = Path.home()
 CLAUDE_JSON = HOME / '.claude.json'
 
-# Claude Code and Codex keep everything in one folder, and each has a variable that moves it: (variable, usual folder,
+# These programs keep everything in one folder, and each has a variable that moves it: (variable, usual folder,
 # file with the sign-in). A folder chosen in ClaWus is set as that variable for ClaWus itself, so its readers, the token
-# counter and the programs it starts all follow. Nothing changes outside ClaWus.
-FOLDERS = {'claude': ('CLAUDE_CONFIG_DIR', '.claude', '.credentials.json'), 'codex': ('CODEX_HOME', '.codex', 'auth.json')}
+# counter and the programs it starts all follow. Nothing changes outside ClaWus. OpenCode's variable belongs to many
+# programs: it is only handed to OpenCode's sign-in and to the token counter (account_environment, own_folder).
+FOLDERS = {'claude': ('CLAUDE_CONFIG_DIR', '.claude', '.credentials.json'), 'codex': ('CODEX_HOME', '.codex', 'auth.json'),
+           'copilot': ('COPILOT_HOME', '.copilot', 'config.json'),
+           'opencode': ('XDG_DATA_HOME', '.local/share', 'opencode/auth.json'),
+           'hermes': ('HERMES_HOME', 'AppData/Local/hermes' if os.name == 'nt' else '.hermes', 'auth.json')}
 _chosen = {}                 # service -> (the folder chosen here, what the variable was before)
 
 
-# More accounts of these services, each with a folder of its own: 'claude-2' -> folder. Their folder is handed over
-# with each call and never set as a variable, so that the accounts cannot mix.
+# More accounts of one service: 'claude-2' -> its folder. The folder is handed over with each call and never set as a
+# variable, so that the accounts cannot mix. Cursor and Mistral have no folder to choose (''): another account of Cursor
+# has a browser sign-in of its own in ClaWus (cursor_login), one of Mistral an API key of its own (api_usage.account_key).
+# Antigravity is not among them: agy knows one sign-in only.
+SEVERAL = (*FOLDERS, 'cursor', 'mistral')
 ACCOUNTS = {}
 MAX_ACCOUNTS = 5             # of one service, the first one included
 _account_caches = {}
@@ -138,25 +146,42 @@ _account_caches = {}
 def base(key):
     """The service of an account: 'claude' for 'claude-2'. Every other key is its own."""
     name, _, number = key.partition('-')
-    return name if name in FOLDERS and number.isdigit() else key
+    return name if name in SEVERAL and number.isdigit() else key
 
 
 def _account_cache(key):
     if key == base(key):
-        return {'claude': _remote_cache, 'codex': _codex_cache}[key]
+        return {'claude': _remote_cache, 'codex': _codex_cache, 'cursor': _cursor_cache,
+                'mistral': _mistral_cache, 'copilot': _copilot_cache, 'opencode': _opencode_cache,
+                'hermes': _hermes_cache}[key]
     return _account_caches.setdefault(key, {'at': 0.0, 'data': None, 'retry': 0.0, 'loaded': False})
 
 
 def account_environment(key):
     """The environment for a program that works for this account; None: the one of ClaWus."""
-    return {**os.environ, FOLDERS[base(key)][0]: ACCOUNTS[key]} if key in ACCOUNTS else None
+    folder = ACCOUNTS.get(key) or key == 'opencode' and own_folder(key)
+    if not folder:
+        return None
+    env = {**os.environ, FOLDERS[base(key)][0]: folder}
+    if base(key) == 'opencode':          # where its background service is noted: that of another account keeps its sign-in
+        env['XDG_STATE_HOME'] = folder
+        env.pop('OPENCODE_DB', None)
+    if base(key) == 'copilot':           # these would win over the sign-in of its folder
+        for name in ('COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'):
+            env.pop(name, None)
+    return env
+
+
+def _which(key):
+    """The argument for a reader: none for the first account."""
+    return () if key == base(key) else (key,)
 
 
 def folder_taken(key, folder):
     """True when another account of the same service already reads this folder ('' is the usual one)."""
     def plain(path):
         return os.path.normcase(os.path.realpath(path))
-    mine = plain(folder or HOME / FOLDERS[base(key)][1])
+    mine = plain(folder or usual_folder(base(key)))
     return any(plain(login_folder(k)) == mine for k in (base(key), *list(ACCOUNTS)) if k != key and base(k) == base(key))
 
 
@@ -167,11 +192,29 @@ def drop_account(key):
     drop_snapshot(key)
 
 
+def own_folder(name):
+    """The folder chosen in ClaWus for the first account, '' without one."""
+    return (_chosen.get(name) or ('',))[0]
+
+
+def usual_folder(name):
+    if name == 'hermes':
+        local = Path(os.environ.get('LOCALAPPDATA') or HOME / 'AppData' / 'Local')
+        here, older = local / ('hermes' + os.environ.get('HERMES_DATA_DIR_SUFFIX', '')), HOME / '.hermes'
+        return here if os.name == 'nt' and (here.is_dir() or not older.is_dir()) else older
+    return HOME / FOLDERS[name][1]
+
+
+def new_folder(key):
+    """Where a new account keeps its sign-in unless the user chooses: ~/.claude-2, beside the usual ~/.claude."""
+    number = key[len(base(key)):]
+    return str(HOME / ('.opencode' + number) if base(key) == 'opencode' else str(usual_folder(base(key))) + number)
+
+
 def login_folder(name):
     if name in ACCOUNTS:
         return Path(ACCOUNTS[name])
-    variable, usual, _file = FOLDERS[name]
-    return Path(os.environ.get(variable) or HOME / usual)
+    return Path(own_folder(name) or os.environ.get(FOLDERS[name][0]) or usual_folder(name))
 
 
 def use_folder(name, folder):
@@ -183,7 +226,11 @@ def use_folder(name, folder):
     now, before = _chosen.get(name) or ('', os.environ.get(variable))
     if folder == now:
         return False
-    if folder:
+    if name == 'opencode':
+        _chosen.pop(name, None)
+        if folder:
+            _chosen[name] = folder, before
+    elif folder:
         _chosen[name] = folder, before
         os.environ[variable] = folder
     else:
@@ -198,6 +245,8 @@ def own_environment():
     """The environment without the folders chosen here, for a ClaWus that starts afresh."""
     env = dict(os.environ)
     for name, (_folder, before) in _chosen.items():
+        if name == 'opencode':           # never set
+            continue
         env.pop(FOLDERS[name][0], None)
         if before is not None:
             env[FOLDERS[name][0]] = before
@@ -206,15 +255,21 @@ def own_environment():
 
 def has_login(name, folder):
     try:
+        if base(name) == 'copilot':      # it writes the file before anybody has signed in
+            return bool(_copilot_user(folder))
+        if base(name) in _PLAN_LOGINS:   # it holds the sign-ins of many providers
+            return bool(_PLAN_LOGINS[base(name)](folder))
         return (Path(folder) / FOLDERS[base(name)][2]).is_file()
-    except OSError:
+    except (OSError, ValueError, AttributeError, sqlite3.Error):
         return False
 
 
 def picked_folder(name, folder):
-    """The folder meant by a choice: the user's folder above it, `C:\\Users\\x` for `C:\\Users\\x\\.claude`, counts too."""
-    inside = Path(folder) / FOLDERS[base(name)][1]
-    return str(inside if has_login(name, inside) and not has_login(name, folder) else Path(folder))
+    """The folder meant by a choice: the user's folder above it, `C:\\Users\\x` for `C:\\Users\\x\\.claude`, counts too.
+    So does OpenCode's own folder, which lies in the one that its variable names."""
+    folder = Path(folder)
+    others = [folder / FOLDERS[base(name)][1], *([folder.parent] if base(name) == 'opencode' and folder.name == 'opencode' else [])]
+    return str(folder if has_login(name, folder) else next((f for f in others if has_login(name, f)), folder))
 
 def claude_plan_info(key='claude', plan='Pro'):
     """The plan's name from Claude Code's local config, ~/.claude.json; `plan` when that cannot be read."""
@@ -786,23 +841,24 @@ def codex_usage(key='codex'):
 _cursor_cache = {'at': 0.0, 'data': None}
 
 
-def _cursor_own():
+def _cursor_own(key='cursor'):
     """The token of ClaWus's own sign-in, or None. The Orchestra copy of this file comes without that module."""
     try:
         import cursor_login
     except ImportError:
         return None
-    return cursor_login.token()
+    return cursor_login.token(key)
 
 
-def _cursor_token():
+def _cursor_token(key='cursor'):
     """Use the signed-in Cursor CLI's own login. No browser cookies or token refresh here.
 
     A CLI login takes precedence, even if it is temporarily unreadable. Mixing
     the IDE's billing with a different CLI user's generation would be misleading.
+    Another account has only its own sign-in in ClaWus.
     """
-    own = _cursor_own()                  # the user signed in here on purpose
-    if own:
+    own = _cursor_own(*_which(key))      # the user signed in here on purpose
+    if own or key != 'cursor':
         return own, None
     base = os.environ.get('APPDATA')
     if not base or not Path(base).is_absolute():
@@ -855,33 +911,33 @@ def _cursor_editor_token():
         return None, None
 
 
-def cursor_usage(max_age=60):
+def cursor_usage(max_age=60, key='cursor'):
     """Fetch plan usage for the same login the local agent uses, without generating a turn."""
     import time as _time
     import hashlib
-    now = _time.time()
-    tok, plan = _cursor_token()
+    now, cache = _time.time(), _account_cache(key)
+    tok, plan = _cursor_token(*_which(key))
     if not tok and plan == 'managed_login':
         # Newer Windows launchers manage their own sign-in. Leave protected
         # storage to Cursor. Never try the IDE, cookies or cached credentials.
-        _cursor_cache.update(at=0.0, data=None, session=None)
+        cache.update(at=0.0, data=None, session=None)
         return {'managed_login': True}
     if not tok:
-        _cursor_cache.update(at=0.0, data=None, session=None)
+        cache.update(at=0.0, data=None, session=None)
         return {'signed_out': True}
     # In-memory key only. Never return the key, credential or account identity.
     session = hashlib.sha256(tok.encode('ascii')).digest()
-    if _cursor_cache.get('session') != session:
-        _cursor_cache.update(at=0.0, data=None, session=session, retry=0.0, why=None)
-    if 0 <= now - _cursor_cache['at'] < max_age and _cursor_cache['data'] is not None:
-        return _cursor_cache['data']
+    if cache.get('session') != session:
+        cache.update(at=0.0, data=None, session=session, retry=0.0, why=None)
+    if 0 <= now - cache['at'] < max_age and cache['data'] is not None:
+        return cache['data']
 
     def held():
-        cached = _cursor_cache['data']
-        if cached and 'month' in cached and 0 <= now - _cursor_cache['at'] < 600:
+        cached = cache['data']
+        if cached and 'month' in cached and 0 <= now - cache['at'] < 600:
             return {**cached, 'stale': True}
         return None
-    if now < _cursor_cache.get('retry', 0):   # its last answer was not understood
+    if now < cache.get('retry', 0):   # its last answer was not understood
         return held()
     req = urllib.request.Request(
         'https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage',
@@ -901,17 +957,17 @@ def cursor_usage(max_age=60):
             data = json.loads(response.decode('utf-8'), parse_float=Decimal)
     except Exception as exc:
         if getattr(exc, 'code', None) in (401,403):
-            _cursor_cache['at'] = now
-            _cursor_cache['data'] = {'plan': plan or None, 'signed_out': True}
-            return _cursor_cache['data']
-        _dbg(f'cursor failed: {type(exc).__name__} {_why(exc)}')
+            cache['at'] = now
+            cache['data'] = {'plan': plan or None, 'signed_out': True}
+            return cache['data']
+        _dbg(f'{key} failed: {type(exc).__name__} {_why(exc)}')
         return held()
     out = parse_cursor_plan(data)
     if out is None:
-        _unknown(_cursor_cache, 'cursor', 'no plan usage in its answer', now)
+        _unknown(cache, key, 'no plan usage in its answer', now)
         return held()
     out.update(plan=plan, fetched=now, source='service', na=['h5', 'week'])
-    _cursor_cache.update(at=now, data=out, retry=0.0, why=None)
+    cache.update(at=now, data=out, retry=0.0, why=None)
     return out
 
 
@@ -920,8 +976,11 @@ _mistral_cache = {'at': 0.0, 'ok': 0.0, 'data': None}      # at, ok: as in _anti
 MISTRAL_WHOAMI_URL = 'https://console.mistral.ai/api/vibe/whoami'
 
 
-def _mistral_key():
+def _mistral_key(key='mistral'):
     try:
+        if key != 'mistral':             # Vibe keeps one key for the whole computer, so this one is in ClaWus
+            import api_usage
+            return api_usage.account_key(key)
         import keyring
         return keyring.get_password('ai.mistral.vibe', 'MISTRAL_API_KEY')
     except Exception:
@@ -1010,15 +1069,15 @@ def _without_budget(data):
             and all(isinstance(w, dict) and office_bridge.number(w.get('amount')) == 0 for w in windows))
 
 
-def mistral_usage(max_age=300):
+def mistral_usage(max_age=300, key='mistral'):
     """GET-only billing status for the Vibe account. Never send a chat prompt. {} when the plan has no budget."""
     import time
-    now = time.time()
-    if now - _mistral_cache['at'] < max_age and _mistral_cache['data'] is not None:
-        return _mistral_cache['data']
-    if now < _mistral_cache.get('retry', 0):  # no budget, or its last answer was not understood
-        return _last(_mistral_cache, now)
-    tok = _mistral_key()
+    now, cache = time.time(), _account_cache(key)
+    if now - cache['at'] < max_age and cache['data'] is not None:
+        return cache['data']
+    if now < cache.get('retry', 0):  # no budget, or its last answer was not understood
+        return _last(cache, now)
+    tok = _mistral_key(*_which(key))
     if not tok:
         return None
     def read(endpoint):
@@ -1035,14 +1094,14 @@ def mistral_usage(max_age=300):
         out = mistral_budget(data, headers)
         if not out:
             if _without_budget(data):
-                _unknown(_mistral_cache, 'mistral', 'the plan has no budget', now)
-                _mistral_cache.update(at=now, ok=now, data={})
+                _unknown(cache, key, 'the plan has no budget', now)
+                cache.update(at=now, ok=now, data={})
             else:
-                _unknown(_mistral_cache, 'mistral', 'no budget in its answer', now)
-                held = _mistral_cache['data']
+                _unknown(cache, key, 'no budget in its answer', now)
+                held = cache['data']
                 if held and not any((held.get(w) or {}).get('pct') is not None for w in office_bridge.PERIODS):
-                    _mistral_cache['data'] = {}         # it answers again: neither blocked nor signed out
-            return _last(_mistral_cache, now)
+                    cache['data'] = {}         # it answers again: neither blocked nor signed out
+            return _last(cache, now)
     except Exception as exc:
         code = getattr(exc, 'code', None)
         if code == 402:
@@ -1050,8 +1109,8 @@ def mistral_usage(max_age=300):
         elif code == 401:
             out = {'signed_out': True}
         else:
-            _dbg(f'mistral failed: {type(exc).__name__} {_why(exc)}')
-            return _last(_mistral_cache, now)
+            _dbg(f'{key} failed: {type(exc).__name__} {_why(exc)}')
+            return _last(cache, now)
     if not out.get('signed_out') and (out.get('month') or {}).get('pct') is not None:
         try:
             plan, _ = plan_read.result()
@@ -1059,7 +1118,7 @@ def mistral_usage(max_age=300):
                 out['plan'] = str(plan['plan_name'])[:24]
         except Exception:
             pass
-    _mistral_cache.update(at=now, ok=now, data=out, retry=0.0, why=None)
+    cache.update(at=now, ok=now, data=out, retry=0.0, why=None)
     return out
 
 
@@ -1222,7 +1281,7 @@ _copilot_cache = {'at': 0.0, 'ok': 0.0, 'data': None, 'retry': 0.0}
 
 def _program_folders():
     return ([Path(d) for d in program_dirs()] +
-            [HOME / '.local' / 'bin', Path(os.environ.get('APPDATA') or HOME) / 'npm'])
+            [HOME / '.local' / 'bin', HOME / '.opencode' / 'bin', Path(os.environ.get('APPDATA') or HOME) / 'npm'])
 
 
 def _copilot_binary():
@@ -1239,19 +1298,29 @@ def _copilot_binary():
     return None
 
 
-def _copilot_live():
+def _copilot_user(folder):
+    """Who is signed in to the Copilot of this folder, or None. Its token is not looked at."""
+    lines = (Path(folder) / 'config.json').read_text(encoding='utf-8-sig').splitlines()
+    who = json.loads('\n'.join(x for x in lines if not x.lstrip().startswith('//'))).get('lastLoggedInUser') or {}
+    return f"{who.get('host')}/{who['login']}" if who.get('login') else None
+
+
+def _copilot_live(key='copilot'):
     """Ask the installed Copilot for the account's quota, as GitHub's own SDK does (account.getQuota over its stdio).
-    No model is called and the login stays with Copilot. None when it cannot say."""
+    No model is called and the login stays with Copilot. None when it cannot say.
+    Without a sign-in of its own Copilot borrows the one of `gh`, which is the first account's: not for another one."""
     import subprocess
     import threading
     binary = program('copilot')
     if not binary:
         return None
+    if key != 'copilot' and not has_login(key, login_folder(key)):
+        return {'signed_out': True}
     quiet = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     try:
         proc = subprocess.Popen([binary, '--headless', '--no-auto-update', '--log-level', 'none', '--stdio'],
                                 cwd=str(Path(binary).parent), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, creationflags=quiet)
+                                stderr=subprocess.DEVNULL, creationflags=quiet, env=account_environment(key))
     except OSError:
         return None
 
@@ -1277,7 +1346,8 @@ def _copilot_live():
 
     try:
         login = ask(1, 'auth.getStatus')
-        if isinstance(login, dict) and login.get('isAuthenticated') is False:
+        if isinstance(login, dict) and (login.get('isAuthenticated') is False or
+                                        key != 'copilot' and login.get('authType') in ('gh-cli', 'env')):
             return {'signed_out': True}
         return copilot_answer(ask(2, 'account.getQuota'))
     except (OSError, ValueError, AttributeError):
@@ -1323,27 +1393,193 @@ def copilot_answer(result):
             'chat': read(quotas.get('chat')), 'code': read(quotas.get('completions'))}
 
 
-def copilot_usage(max_age=1800):
+def copilot_usage(max_age=1800, key='copilot'):
     """The quota that Copilot reports, at most every half hour: its program needs about ten seconds to start.
     When it fails, its last answer for up to three hours."""
-    now = time.time()
-    if now - _copilot_cache['at'] < max_age and _copilot_cache['data'] is not None:
-        return _copilot_cache['data']
-    if now >= _copilot_cache['retry']:
-        data = _copilot_live()
+    now, cache = time.time(), _account_cache(key)
+    if now - cache['at'] < max_age and cache['data'] is not None:
+        return cache['data']
+    if now >= cache['retry']:
+        data = _copilot_live(*_which(key))
         if data:
-            _copilot_cache.update(at=now, ok=now, data=data, retry=0.0)
+            cache.update(at=now, ok=now, data=data, retry=0.0)
             return data
-        _copilot_cache['retry'] = now + 900
-    return _last(_copilot_cache, now, 3 * 3600)
+        cache['retry'] = now + 900
+    return _last(cache, now, 3 * 3600)
+
+
+# ── OpenCode Go and Nous (Hermes): asked with the sign-in that their programs keep ──
+_opencode_cache = {'at': 0.0, 'ok': 0.0, 'data': None, 'retry': 0.0}
+_hermes_cache = {'at': 0.0, 'ok': 0.0, 'data': None, 'retry': 0.0}
+_NO_PLAN = {'na': ['h5', 'week'], 'month': {'na': True, 'note': 'no limits on this plan'}}
+
+
+def opencode_databases(folder):
+    """OpenCode's databases in the folder XDG_DATA_HOME names: one per release channel, or the one OPENCODE_DB names."""
+    inside, named = Path(folder) / 'opencode', os.environ.get('OPENCODE_DB')
+    return sorted({*inside.glob('opencode*.db'), *([inside / named] if named and named != ':memory:' else [])})
+
+
+def _plan_login(token, ends, **more):
+    """ends: when the token runs out, in seconds; None when that is not known."""
+    return dict(more, token=token, ends=ends) if isinstance(token, str) and token.isascii() and token.isprintable() and token else None
+
+
+def _opencode_login(folder):
+    """OpenCode's sign-in to its own service, only read: version 2 keeps it in its database, version 1 in a file."""
+    from contextlib import closing
+    found = []
+    for path in opencode_databases(folder):
+        if not path.is_file():
+            continue
+        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+            try:
+                found += db.execute("SELECT active, time_created, value FROM credential "
+                                    "WHERE integration_id IN ('opencode', 'opencode-go')").fetchall()
+            except sqlite3.OperationalError as exc:
+                if 'no such' not in str(exc):
+                    raise
+    logins = [json.loads(value) for _on, _at, value in sorted(found, key=lambda r: (bool(r[0]), r[1] or 0), reverse=True)]
+    try:
+        stored = json.loads((Path(folder) / 'opencode' / 'auth.json').read_text(encoding='utf-8'))
+        logins += [stored.get('opencode-go'), stored.get('opencode')]
+    except FileNotFoundError:
+        pass
+    for login in logins:
+        if not isinstance(login, dict):
+            continue
+        more = login.get('metadata') if isinstance(login.get('metadata'), dict) else {}
+        ends = office_bridge.number(login.get('expires')) if login.get('type') == 'oauth' else None
+        read = _plan_login(login.get('access') if login.get('type') == 'oauth' else login.get('key'),
+                           ends / 1000 if ends else None, org=more.get('orgID'), server=more.get('server'))
+        if read:
+            return read
+    return None
+
+
+def _hermes_login(folder):
+    """Hermes' sign-in to Nous, only read."""
+    try:
+        stored = json.loads((Path(folder) / 'auth.json').read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    login = (stored.get('providers') or {}).get('nous')
+    if not isinstance(login, dict):
+        return None
+    ends = office_bridge.stamp(login.get('expires_at'))
+    return _plan_login(login.get('access_token'), ends / 1000 if ends else None, server=login.get('portal_base_url'))
+
+
+_PLAN_LOGINS = {'opencode': lambda folder: _opencode_login(folder), 'hermes': lambda folder: _hermes_login(folder)}
+
+
+def _plan_server(login, usual):
+    """The address to ask, or None: a token goes only to the company it belongs to, not to a server named in a file."""
+    from urllib.parse import urlsplit
+    try:
+        at = urlsplit(login.get('server') or 'https://' + usual)
+        ours = at.hostname == usual or usual == 'opencode.ai' and (at.hostname or '').endswith('.opencode.ai')
+        return f'https://{at.hostname}' if at.scheme == 'https' and ours and at.port in (None, 443) else None
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def _ask_plan(url, login, **headers):
+    req = urllib.request.Request(url, method='GET', headers={
+        'Authorization': 'Bearer ' + login['token'], 'User-Agent': 'ClaWus/2.1', 'Accept': 'application/json', **headers})
+    with _response(req, 10) as r:
+        return json.loads(r.read().decode('utf-8'))
+
+
+def opencode_limits(data):
+    """The three limits of OpenCode Go, None when there are none in the answer."""
+    usage, out = data.get('usage') if isinstance(data, dict) else None, {}
+    for w, name in (('h5', 'rolling'), ('week', 'weekly'), ('month', 'monthly')):
+        row = usage.get(name) if isinstance(usage, dict) else None
+        pct = office_bridge.number(row.get('percent')) if isinstance(row, dict) else None
+        if pct is not None and pct >= 0:
+            out[w] = dict(pct=100.0 if row.get('status') == 'rate-limited' else min(100.0, pct), reset=row.get('resetsAt'))
+    return dict(out, na=[w for w in office_bridge.PERIODS if w not in out]) if out else None
+
+
+def hermes_limits(data):
+    """The limits of a Nous plan: a day, a week, a month, and a month for the large models alone."""
+    if not isinstance(data, dict) or 'usage_window' not in data:
+        return None
+    if data['usage_window'] is None:
+        return _NO_PLAN
+    gauges = data['usage_window'].get('gauges') if isinstance(data['usage_window'], dict) else None
+    out, now = {}, time.time() * 1000
+    for g in gauges if isinstance(gauges, list) else []:
+        used = g.get('used_bp') if isinstance(g, dict) else None
+        if isinstance(used, bool) or not isinstance(used, (int, float)) or not 0 <= used <= 10000:
+            continue
+        ends = office_bridge.number(g.get('resets_at_ms'))
+        row = dict(pct=used / 100, reset=datetime.fromtimestamp(ends / 1000, timezone.utc).isoformat()
+                   if ends and 0 < ends < now + 366 * 86_400_000 else None)
+        slot = {('day', 'all'): 'h5', ('week', 'all'): 'week', ('month', 'all'): 'month',
+                ('top_tier', 'top_tier'): 'scoped'}.get((g.get('id'), g.get('scope')))
+        if slot == 'h5':
+            row.update(period='day', label='Day')
+        if slot and slot not in out:
+            out[slot] = [dict(row, scope='top_tier', name='Large', period='month')] if slot == 'scoped' else row
+    return dict(out, na=[w for w in office_bridge.PERIODS if w not in out]) if out else None
+
+
+def _plan_usage(key, max_age, ask):
+    """What the service says with the stored sign-in, which is never renewed here: a token that has run out is not
+    sent, and the last answer stays until the program itself has a new one."""
+    now, cache, day = time.time(), _account_cache(key), 86400
+    if now - cache['at'] < max_age and cache['data'] is not None:
+        return cache['data']
+    if now < cache.get('retry', 0):
+        return _last(cache, now, day)
+    try:
+        login = _PLAN_LOGINS[base(key)](login_folder(key))
+        if not login:
+            cache['data'] = None                         # signed out
+            return None
+        if login['ends'] and login['ends'] <= now:
+            held = cache['data'] and not cache['data'].get('signed_out') and _last(cache, now, day)
+            return held or {'na': ['h5', 'week'], 'month': {'na': True, 'note': 'awaiting next reading'}}
+        out = ask(login)
+    except Exception as exc:
+        code = getattr(exc, 'code', None)
+        if code not in (401, 403):
+            _dbg(f'{key} failed: {type(exc).__name__} {_why(exc)}')
+            return _last(cache, now, day)
+        out = {'signed_out': True} if code == 401 else _NO_PLAN
+    if not out:
+        _unknown(cache, key, 'no limits in its answer', now)
+        return _last(cache, now, day)
+    cache.update(at=now, ok=now, data=out, retry=0.0, why=None)
+    return out
+
+
+def opencode_usage(max_age=300, key='opencode'):
+    """The limits of OpenCode Go."""
+    def ask(login):
+        server = _plan_server(login, 'opencode.ai')
+        org = {'x-opencode-org-id': login['org']} if isinstance(login['org'], str) else {}
+        return opencode_limits(_ask_plan(server + '/zen/go/v1/usage', login, **org)) if server else _NO_PLAN
+    return _plan_usage(key, max_age, ask)
+
+
+def hermes_usage(max_age=300, key='hermes'):
+    """The limits of the Nous plan that Hermes is signed in to."""
+    def ask(login):
+        server = _plan_server(login, 'portal.nousresearch.com')
+        return hermes_limits(_ask_plan(server + '/api/oauth/account', login)) if server else _NO_PLAN
+    return _plan_usage(key, max_age, ask)
 
 
 def measured_at():
     # The cache times reflect successful responses, never the UI's repaint time.
     # Refresh sets `at` to 0 to ask again, so `ok` comes first.
-    more = [(k, _account_cache(k)) for k in list(ACCOUNTS) if base(k) == 'claude']
+    more = [(k, _account_cache(k)) for k in list(ACCOUNTS) if base(k) != 'codex']
     return {k: v.get('ok') or v.get('at') for k, v in [*more, ('claude', _remote_cache), ('cursor', _cursor_cache),
-            ('mistral', _mistral_cache), ('google', _antigravity_cache), ('copilot', _copilot_cache)]}
+            ('mistral', _mistral_cache), ('google', _antigravity_cache), ('copilot', _copilot_cache),
+            ('opencode', _opencode_cache), ('hermes', _hermes_cache)]}
 
 
 def login_state():
@@ -1379,16 +1615,20 @@ def login_state():
         agy = _agy_binary()
         return agy and agy + ((_antigravity_credential() or {}).get('refresh_token') or '')
 
-    def copilot():           # the account's name; its token is not looked at
-        folder = Path(os.environ.get('COPILOT_HOME') or HOME / '.copilot')
-        lines = (folder / 'config.json').read_text(encoding='utf-8-sig').splitlines()
-        who = json.loads('\n'.join(x for x in lines if not x.lstrip().startswith('//'))).get('lastLoggedInUser') or {}
-        return who.get('login') and f"{who.get('host')}/{who['login']}"
+    def copilot(key='copilot'):
+        return _copilot_user(login_folder(key))
 
+    def plan(key):           # its token changes by itself, and then it may be asked again
+        login = _PLAN_LOGINS[base(key)](login_folder(key))
+        return login and login['token'] + str(login.get('org'))
+
+    more = {'claude': claude, 'codex': codex, 'copilot': copilot, 'cursor': _cursor_own, 'mistral': _mistral_key,
+            'opencode': plan, 'hermes': plan}
     out = {}
     for name, read in (('claude', claude), ('codex', codex), ('cursor', cursor), ('mistral', _mistral_key),
                        ('antigravity', antigravity), ('copilot', copilot),
-                       *((k, lambda k=k: {'claude': claude, 'codex': codex}[base(k)](k)) for k in list(ACCOUNTS))):
+                       ('opencode', lambda: plan('opencode')), ('hermes', lambda: plan('hermes')),
+                       *((k, lambda k=k: more[base(k)](k)) for k in list(ACCOUNTS))):
         try:
             value = read()
         except FileNotFoundError:
@@ -1399,7 +1639,8 @@ def login_state():
     return out
 
 
-_COMMANDS = {'claude': 'claude', 'codex': 'codex', 'cursor': 'cursor-agent', 'mistral': 'vibe', 'copilot': 'copilot'}
+_COMMANDS = {'claude': 'claude', 'codex': 'codex', 'cursor': 'cursor-agent', 'mistral': 'vibe', 'copilot': 'copilot',
+             'opencode': 'opencode', 'hermes': 'hermes'}
 
 
 def program(name):
@@ -1446,7 +1687,9 @@ def login_gap(name, data):
                 stored = {}
             gone = not (stored.get('tokens') or stored.get('OPENAI_API_KEY'))
         elif name == 'mistral':
-            gone = bool(data.get('signed_out')) or not data and not _mistral_key()
+            gone = bool(data.get('signed_out')) or not data and not _mistral_key(*_which(key))
+            if key != name:                              # it needs its key, not Vibe
+                return 'login' if gone else None
         elif name == 'antigravity':
             binary = _agy_binary()
             if not binary:
@@ -1454,6 +1697,8 @@ def login_gap(name, data):
             gone = not data and _run([binary, 'login', '--status'], 20, str(Path(binary).parent))[1] == 1
         elif name == 'copilot':
             gone = bool(data.get('signed_out')) or not data and not program(name)
+        elif name in _PLAN_LOGINS:
+            gone = bool(data.get('signed_out')) or not _PLAN_LOGINS[name](login_folder(key))
         else:
             return None
     except Exception as exc:                             # half-written, or it did not answer: ask next time
@@ -1469,6 +1714,7 @@ def installed():
     out = {name: 'login' for name, value in login_state().items() if value}
     local = Path(os.environ.get('LOCALAPPDATA') or HOME)
     for name, app in (('claude', None), ('codex', None), ('mistral', None), ('copilot', None),
+                      ('opencode', None), ('hermes', None),
                       ('cursor', local / 'Programs' / 'cursor' / 'Cursor.exe'),
                       ('antigravity', local / 'Programs' / 'antigravity' / 'Antigravity.exe')):
         if name in out:
@@ -1484,9 +1730,13 @@ def installed():
 def forget_account(name):
     """Another folder can be another account: its predecessor's numbers go, also Claude's saved ones."""
     forget([name])
-    if base(name) == 'claude':
+    if base(name) in _RENEWED:
         _account_cache(name).update(data=None, loaded=True)
+    if base(name) == 'claude':
         drop_snapshot(name)
+
+
+_RENEWED = ('claude', 'opencode', 'hermes')      # their stored token changes by itself
 
 
 def forget(changed=None):
@@ -1495,22 +1745,24 @@ def forget(changed=None):
     until new ones arrive, and keeps Claude's back-off."""
     caches = {'claude': _remote_cache, 'codex': _codex_cache, 'cursor': _cursor_cache,
               'mistral': _mistral_cache, 'antigravity': _antigravity_cache, 'copilot': _copilot_cache,
+              'opencode': _opencode_cache, 'hermes': _hermes_cache,
               **{k: _account_cache(k) for k in list(ACCOUNTS)}}
-    for name in caches if changed is None else changed:
+    for name in caches if changed is None else [k for k in changed if k in caches]:      # its card may be gone by now
         cache = caches[name]
         if changed is None:
-            if name != 'cursor':          # its cache age is also the reading's age, 60 s
+            if base(name) != 'cursor':    # its cache age is also the reading's age, 60 s
                 cache['at'] = 0.0
             if base(name) != 'claude':
                 cache['retry'] = 0.0
-        elif base(name) == 'claude':      # a renewed token is the usual change: keep the answer
+        elif base(name) in _RENEWED:      # a renewed token is the usual change: keep the answer
             cache.update(at=0.0, retry=0.0)
         else:
             cache.update(at=0.0, data=None, retry=0.0, why=None)
 
 
 _LIVE = {'claude': 'claude_remote', 'codex': 'codex_rl', 'cursor': 'cursor_remote',
-         'mistral': 'mistral_remote', 'antigravity': 'antigravity_remote', 'copilot': 'copilot_remote'}
+         'mistral': 'mistral_remote', 'antigravity': 'antigravity_remote', 'copilot': 'copilot_remote',
+         'opencode': 'opencode_remote', 'hermes': 'hermes_remote'}
 
 
 def live_key(name):
@@ -1544,16 +1796,18 @@ def collect_all(enabled=None, on_result=None, on_raw=None):
         except Exception as exc:
             _dbg('office export: ' + type(exc).__name__)
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    readers = {'claude': claude_remote_usage, 'codex': codex_usage}
+    readers = {'claude': claude_remote_usage, 'codex': codex_usage, 'cursor': cursor_usage,
+               'mistral': mistral_usage, 'copilot': copilot_usage, 'opencode': opencode_usage, 'hermes': hermes_usage}
     more = [(live_key(k), lambda k=k: readers[base(k)](key=k)) for k in list(ACCOUNTS)]
-    with ThreadPoolExecutor(max_workers=6 + len(more)) as pool:
+    with ThreadPoolExecutor(max_workers=8 + len(more)) as pool:
         running = {}
         for name, fn in (('codex_rl', codex_usage),
                          ('claude_remote', claude_remote_usage),
                          ('cursor_remote', cursor_usage),
                          ('mistral_remote', mistral_usage),
                          ('antigravity_remote', antigravity_usage),
-                         ('copilot_remote', copilot_usage), *more):
+                         ('copilot_remote', copilot_usage),
+                         ('opencode_remote', opencode_usage), ('hermes_remote', hermes_usage), *more):
             if enabled.get(name.split('_')[0], True):
                 running[pool.submit(fn)] = name
         push(None)

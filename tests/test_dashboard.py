@@ -5,6 +5,7 @@ from pathlib import Path
 import os
 import copy
 import ctypes
+import json
 import tempfile
 from types import SimpleNamespace
 import time
@@ -153,7 +154,8 @@ class WidgetLayout(unittest.TestCase):
         a._root = self.root
         a.S = {**widget.DEFAULTS, 'tz_off': 1, 'services': {key: widget._default_service_cfg(key)
                                                            for key in widget.SERVICES}}
-        a.S['services']['copilot']['enabled'] = False          # as for everyone who had ClaWus before it
+        for key in ('copilot', 'opencode', 'hermes'):          # as for everyone who had ClaWus before them
+            a.S['services'][key]['enabled'] = False
         a._cards, a._usage = {}, {}
         a._icon = a._office = None
         a._visible = False
@@ -271,27 +273,27 @@ class WidgetLayout(unittest.TestCase):
 
     def test_the_cursor_card_asks_for_a_sign_in_and_shows_its_rows_again(self):
         a, login = self.app, widget.cursor_login
-        self.addCleanup(setattr, login, 'state', '')
+        self.addCleanup(login._states.clear)
         self.addCleanup(widget.language.use, 'en')
         self.read({'cursor_remote': {'signed_out': True}})
         card = a._cards['cursor']
         frame = card['ask'][0]
-        title, text, foot = frame.winfo_children()
+        foot, title, text = frame.winfo_children()
         button = foot.winfo_children()[0].winfo_children()[0]
         rows = lambda: [bool(r['slot'].winfo_manager()) for r in card['rows'].values()]
         self.assertTrue(frame.winfo_manager())
         self.assertFalse(any(rows()))
         self.assertEqual((title.cget('text'), button.cget('text')), ('Sign in required', 'Sign in'))
-        with patch.object(login, 'start', side_effect=lambda done: setattr(login, 'state', 'waiting')) as start:
+        with patch.object(login, 'start', side_effect=lambda done, key: login._states.update({key: 'waiting'})) as start:
             button.invoke()
-        start.assert_called_once_with(a._cursor_signed)
+        self.assertEqual(start.call_args.args[1], 'cursor')
         self.assertIn('Waiting', title.cget('text'))
         button.invoke()                                                      # now it says Cancel
-        self.assertEqual((login.state, button.cget('text')), ('', 'Sign in'))
-        login.state = 'failed'
+        self.assertEqual((login.state(), button.cget('text')), ('', 'Sign in'))
+        login._states['cursor'] = 'failed'
         a._refresh_cards()
         self.assertIn('did not confirm', text.cget('text'))
-        login.state = ''
+        login._states.clear()
         self.read({'cursor_remote': {'fetched': datetime.now(timezone.utc).replace(tzinfo=None), 'month': {'pct': 51}}})
         self.assertFalse(frame.winfo_manager())
         self.assertTrue(any(rows()))
@@ -321,11 +323,12 @@ class WidgetLayout(unittest.TestCase):
     def test_every_other_card_asks_for_its_own_program(self):
         a, login = self.app, widget.cli_login
         self.addCleanup(a._meta.clear)
-        a.S['services']['copilot']['enabled'] = True
+        for key in login.PROGRAMS:
+            a.S['services'][key]['enabled'] = True
         a._relayout()
         for key, (name, _command, page) in login.PROGRAMS.items():
             frame = a._cards[key]['ask'][0]
-            title, text, foot = frame.winfo_children()
+            foot, title, text = frame.winfo_children()
             button = foot.winfo_children()[0].winfo_children()[0]
             self.read({'logins': {key: 'program'}, widget.collectors._LIVE[key]: None})
             self.assertTrue(frame.winfo_manager())
@@ -410,7 +413,7 @@ class WidgetLayout(unittest.TestCase):
         with patch.object(login, 'token', return_value='x'), patch.object(login, 'sign_out') as out, \
                 patch.object(a, '_rescan') as scan:
             button().invoke()
-        out.assert_called_once_with()
+        out.assert_called_once_with('cursor')
         scan.assert_called_once_with(force=True)
 
     def test_the_cursor_card_signs_out_with_a_second_click(self):
@@ -428,7 +431,7 @@ class WidgetLayout(unittest.TestCase):
                 sign_out.assert_not_called()
                 self.assertEqual(out.cget('text'), 'Sign out?')
                 out.invoke()
-            sign_out.assert_called_once_with()
+            sign_out.assert_called_once_with('cursor')
             scan.assert_called_once_with(force=True)
             self.assertEqual(error.called, not gone)
             self.assertEqual(out.cget('text'), 'Sign out')
@@ -1011,6 +1014,50 @@ class WidgetLayout(unittest.TestCase):
         self.assertNotIn('claude-2', a.S['services'])
         self.assertEqual((collectors.ACCOUNTS, a.S['icon']), ({}, 'all'))
 
+    def test_more_accounts_of_cursor_mistral_and_copilot(self):
+        a = self.app
+        a._sync_settings = lambda key=None: None
+        kept, login = {}, widget.cursor_login
+        def keep(name, key):
+            kept.pop(name, None)
+            kept.update({name: key} if key else {})
+        for key in ('cursor-2', 'mistral-2', 'copilot-2'):
+            self.addCleanup(widget.SERVICES.pop, key, None)
+            self.addCleanup(collectors.drop_account, key)
+        with patch.object(widget.api_usage, 'keep_account_key', keep), patch.object(widget.api_usage, 'account_key', kept.get), \
+                patch.object(login, 'sign_out', return_value=True) as sign_out, patch.object(login, 'start') as start, \
+                patch('tkinter.messagebox.showwarning') as warned, patch.object(a, '_rescan'), patch.object(a, '_draw_icon'):
+            kept['mistral-2'] = 'left from before'
+            for service in ('cursor', 'mistral', 'copilot'):
+                a._open_config(a._new_account(service), adding=True)
+                a._save_config()
+            warned.assert_not_called()
+            sign_out.assert_called_once_with('cursor-2')
+            self.assertEqual(kept, {})
+            self.assertEqual([collectors.ACCOUNTS[k] for k in ('cursor-2', 'mistral-2')], ['', ''])
+            self.assertTrue(collectors.ACCOUNTS['copilot-2'].endswith('.copilot-2'))
+            out = {'signed_out': True}
+            self.read({'cursor-2_remote': out, 'mistral-2_remote': None, 'copilot-2_remote': out,
+                       'logins': {'mistral-2': 'login', 'copilot-2': 'login'}})
+            for key in ('cursor-2', 'mistral-2', 'copilot-2'):
+                self.assertTrue(a._cards[key]['ask'][0].winfo_manager(), key)
+            press = lambda key: a._cards[key]['ask'][0].winfo_children()[0].winfo_children()[0].winfo_children()[0].invoke()
+            press('cursor-2')
+            self.assertEqual(start.call_args.args[1], 'cursor-2')
+            press('mistral-2')                           # it asks for the key, and never starts Vibe
+            a._cfg_vars['key'].set('too short')
+            a._save_config()
+            self.assertEqual((warned.call_count, kept), (1, {}))
+            a._cfg_vars['key'].set(' made-up-mistral-key-0002 ')
+            a._rebuild_config_body()
+            a._save_config()
+            self.assertEqual(kept, {'mistral-2': 'made-up-mistral-key-0002'})
+            self.assertNotIn('made-up-mistral', json.dumps(a.S, default=str))
+            for key in ('cursor-2', 'mistral-2', 'copilot-2'):
+                a._open_config(key)
+                a._remove_own(key)
+            self.assertEqual((kept, sign_out.call_count, collectors.ACCOUNTS), ({}, 2, {}))
+
     def test_add_menu_brings_a_hidden_service_back(self):
         a = self.app
         for i, key in enumerate(widget.SERVICES):
@@ -1027,7 +1074,9 @@ class WidgetLayout(unittest.TestCase):
             a._add_closed = 0
             with patch.object(widget.collectors, 'installed', return_value=found):
                 self.assertEqual(rows(), [(name, note), ('Claude: another account', ''),
-                                      ('ChatGPT: another account', ''), ('API', 'Connect')])
+                                      ('ChatGPT: another account', ''), ('Mistral: another account', ''),
+                                      ('Copilot: another account', ''), ('OpenCode: another account', ''),
+                                      ('Hermes: another account', ''), ('API', 'Connect')])
             a._close_add()
         with patch.object(a, '_hidden', return_value=['antigravity']), \
                 patch.object(widget.collectors, 'installed', return_value={'antigravity': 'program'}):

@@ -450,12 +450,13 @@ class Codex(Answers):
 
 class Scan(Answers):
     def test_a_collector_that_raises_is_named_in_the_log(self):
-        names = ('codex_usage', 'claude_remote_usage', 'cursor_usage', 'mistral_usage', 'antigravity_usage', 'copilot_usage')
+        names = ('codex_usage', 'claude_remote_usage', 'cursor_usage', 'mistral_usage', 'antigravity_usage', 'copilot_usage',
+                 'opencode_usage', 'hermes_usage')
         with mock.patch.multiple(collectors, **{n: mock.Mock(return_value=None) for n in names}), \
                 mock.patch.object(collectors, 'login_gap', return_value=None), \
                 mock.patch.object(collectors, 'cursor_usage', side_effect=KeyError('secret')):
             res = collectors.collect_all()
-        self.assertEqual((len(set(res) - {"logins"}), res['cursor_remote']), (6, None))
+        self.assertEqual((len(set(res) - {"logins"}), res['cursor_remote']), (8, None))
         self.assertEqual(self.logged(), ['cursor_remote failed: KeyError'])
 
 
