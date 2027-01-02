@@ -1620,6 +1620,61 @@ class WidgetLayout(unittest.TestCase):
             self.assertNotIn('fee', a.S['services']['claude'])
             self.assertEqual(a._fee('claude'), (449, 'PLN'))
 
+    def test_a_student_discount(self):
+        a = self.app
+        a.S['region'] = 'US'
+        cfg = a.S['services']
+        for key, c in cfg.items():
+            c['enabled'] = key in ('claude', 'mistral', 'copilot')
+        cfg['claude'].update(plan='Max 5x', mode='auto')
+        cfg['mistral'].update(plan='Pro', mode='auto')
+
+        def save(window):
+            with patch.object(widget, 'save_cfg', return_value=True), patch.object(a, '_rescan'):
+                window()
+        with patch.object(widget, 'reveal'), patch.object(a, '_ask_rates'):
+            a._open_fees()
+            v = a._fee_vars
+            self.assertIn('Without a price: 1.', a._fee_note.cget('text'))
+            for key in ('mistral', 'copilot', 'claude'):
+                v[key]['student'].tick.invoke()
+            self.assertEqual([v[k]['off'].get() for k in ('mistral', 'copilot', 'claude')], ['60.04', '100', ''])
+            self.assertTrue(v['claude']['student'].on.get())                # waits for the user's percentage
+            self.assertEqual([v[k]['pays'].cget('text') for k in ('mistral', 'copilot', 'claude')], ['$5.99', '$0.00', '$100.00'])
+            self.assertNotIn('Without a price', a._fee_note.cget('text'))
+            v['claude']['off'].set('120')                                   # not a discount: nothing saved
+            save(a._save_fees)
+            self.assertNotIn('student', a.S['services']['mistral'])
+            v['claude']['off'].set('25')
+            self.assertEqual(a._fee_out[0].cget('text'), '$80.99')
+            save(a._save_fees)
+            cfg = a.S['services']
+            self.assertEqual([cfg[k].get('student') for k in ('mistral', 'copilot', 'claude')], [60.04, 100, 25])
+            self.assertNotIn('fee', cfg['claude'])                          # the full price still follows the table
+            self.assertEqual(a._fees_sum.cget('text'), '$80.99')
+            a._open_fees()                                                  # the field shows the full price again
+            self.assertEqual((a._fee_vars['claude']['price'].get(), a._fee_vars['claude']['off'].get()), ('100', '25'))
+            a._fee_vars['mistral']['student'].tick.invoke()                 # the tick off: no discount
+            self.assertEqual(a._fee_vars['mistral']['pays'].cget('text'), '$14.99')
+            save(a._save_fees)
+            self.assertNotIn('student', a.S['services']['mistral'])
+
+            a._open_config('claude')
+            self.assertEqual(a._cfg_vars['off'].get(), '25')
+            a._cfg_vars['off'].set('x')
+            save(a._save_config)
+            self.assertTrue(a._cfg_dlg.winfo_exists())
+            a._cfg_vars['off'].set('50')
+            a._change_mode()                                                # kept when the page is built again
+            self.assertEqual(a._cfg_vars['off'].get(), '50')
+            save(a._save_config)
+            self.assertEqual((a.S['services']['claude']['student'], a._fee('claude')), (50, (50, 'USD')))
+            self.assertNotIn('off_typed', a.S['services']['claude'])
+            a._open_config('claude')
+            a._cfg_vars['student'].tick.invoke()
+            save(a._save_config)
+            self.assertEqual(a._fee('claude'), (100, 'USD'))
+
     def test_added_credits_are_a_fourth_row_in_a_card_of_the_same_height(self):
         a = self.app
         now = datetime.now()

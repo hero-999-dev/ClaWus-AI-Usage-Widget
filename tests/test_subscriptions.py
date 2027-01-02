@@ -47,6 +47,18 @@ class PriceTests(unittest.TestCase):
                 sub.parse_since(text, today)
         self.assertEqual([sub.payments(s, today) for s in ('2027-01', '2026-12', '2026-01')], [1, 2, 13])
 
+    def test_student_discounts(self):
+        for text, value in (('50', 50), ('12,5', 12.5), ('60.04 %', 60.04), ('100', 100), ('0', None), ('', None)):
+            self.assertEqual(sub.parse_discount(text), value, text)
+        for text in ('101', '-5', 'x'):
+            with self.assertRaises(ValueError):
+                sub.parse_discount(text)
+        self.assertEqual(sub.less(14.99, sub.student('mistral', 'Pro')), 5.99)
+        self.assertEqual(sub.less(None, sub.student('copilot', 'whatever it says')), 0)
+        self.assertEqual([sub.less(*x) for x in ((20, None), (None, 50), (20, 50))], [20, None, 10])
+        self.assertIsNone(sub.student('claude', 'Pro'))
+        self.assertEqual([sub.discount({'student': x}) for x in (50, 0, 101, '50', True, None)], [50, None, None, None, None, None])
+
     def test_sums(self):
         self.assertEqual(sub.total([(20, 'USD'), (5, 'USD')], 'USD'), [(25, 'USD')])
         self.assertEqual(sub.total([(25, 'USD'), (100, 'PLN')], 'PLN', RATES), [(200, 'PLN')])

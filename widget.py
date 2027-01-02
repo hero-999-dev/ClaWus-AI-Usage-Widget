@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 3.6.2 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 3.7.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -1947,7 +1947,36 @@ class App:
         return cfg.get('plan') or str(self._meta.get(key, {}).get('plan') or '')
 
     def _fee(self, key):
+        """(price, currency) the user pays for a card, after a student discount, or None."""
+        cfg = self.S['services'][key]
+        price, unit = self._full_fee(key) or (None, subscriptions.currency(self._region()))
+        price = subscriptions.less(price, subscriptions.discount(cfg))
+        return None if price is None else (price, unit)
+
+    def _full_fee(self, key):
         return subscriptions.fee(self.S['services'][key], self._region(), base(key), self._fee_plan(key))
+
+    def _student(self, parent, off, plan):
+        """A tick and a percentage for a student discount. `off`: what is set; `plan`: () -> (service, plan).
+        The tick fills in the maker's own discount when it is known. Returns (frame, text, field)."""
+        box = tk.Frame(parent, bg=self._C['card'])
+        text = tk.StringVar(master=box, value=off if isinstance(off, str) else self._fee_fields((off, ''))[0])
+        on = tk.BooleanVar(master=box, value=bool(text.get()))
+
+        def ticked():
+            wanted = on.get()
+            known = subscriptions.student(*plan()) if wanted else None
+            text.set(self._fee_fields((known, ''))[0])
+            if wanted and not known:
+                on.set(True)                             # emptied the field: the tick waits for a percentage
+                field.focus_set()
+        tick = self._check(box, '', on, ticked)
+        tick.pack(side='left', padx=(0,4))
+        field = self._entry(box, text, 6)
+        field.master.pack(side='left')
+        text.trace_add('write', lambda *_: on.set(bool(text.get().strip())))
+        box.tick, box.on = tick, on                      # Tk forgets a variable once Python lets go of it
+        return box, text, field
 
     def _region(self):
         return self.S.get('region') or 'XX'
@@ -2010,7 +2039,8 @@ class App:
         body = tk.Frame(dlg, bg=C['card'], padx=14, pady=10, highlightbackground=C['border'],
                         highlightthickness=2 if self._pixel else 1)
         body.pack(fill='both', padx=16)
-        for column, head in ((0, 'Service'), (1, 'Plan'), (2, 'Per month'), (4, 'Since (month.year)')):
+        for column, head in ((0, 'Service'), (1, 'Plan'), (2, 'Per month'), (4, 'Student discount (%)'), (5, 'You pay'),
+                             (6, 'Since (month.year)')):
             tk.Label(body, text=tr(head), font=(self._F,8), fg=C['muted'], bg=C['card']
                      ).grid(row=0, column=column, columnspan=2 if column == 2 else 1, sticky='w', padx=(0,14))
         self._fee_vars = {}
@@ -2023,14 +2053,18 @@ class App:
             since = str(cfg.get('since') or '')
             v = self._fee_vars[key] = dict(price=tk.StringVar(master=dlg), unit=tk.StringVar(master=dlg),
                                            since=tk.StringVar(master=dlg, value=f'{since[5:]}.{since[:4]}' if since else ''), known=None)
-            own = cfg.get('fee') and self._fee(key)
+            own = cfg.get('fee') and self._full_fee(key)
             self._offer_fee(key, own)
             price = self._entry(body, v['price'], 9)
             price.master.grid(row=row, column=2, sticky='w', padx=(0,4))
             self._combo(body, v['unit'], subscriptions.CURRENCIES, 5).grid(row=row, column=3, sticky='w', padx=(0,14))
             start = self._entry(body, v['since'], 9)
-            start.master.grid(row=row, column=4, sticky='w')
-            v['fields'] = price, start
+            start.master.grid(row=row, column=6, sticky='w')
+            v['student'], v['off'], off = self._student(body, subscriptions.discount(cfg), lambda k=key: (base(k), self._fee_plan(k)))
+            v['student'].grid(row=row, column=4, sticky='w', padx=(0,14))
+            v['pays'] = tk.Label(body, font=(self._F,9), fg=C['text'], bg=C['card'])
+            v['pays'].grid(row=row, column=5, sticky='w', padx=(0,14))
+            v['fields'] = price, start, off
         region.trace_add('write', lambda *_: self._fee_region_changed())
 
         sums = tk.Frame(dlg, bg=C['bg'])
@@ -2042,7 +2076,7 @@ class App:
             out = tk.Label(sums, font=(self._F,10,'bold'), fg=C[color], bg=C['bg'])
             out.grid(row=row, column=1, sticky='e')
             self._fee_out.append(out)
-        self._fee_note = tk.Label(dlg, font=(self._F,8), fg=C['muted'], bg=C['bg'], wraplength=430, justify='left', anchor='w')
+        self._fee_note = tk.Label(dlg, font=(self._F,8), fg=C['muted'], bg=C['bg'], wraplength=560, justify='left', anchor='w')
         self._fee_note.pack(fill='x', padx=16, pady=(8,0))
 
         btns = tk.Frame(dlg, bg=C['bg'])
@@ -2051,7 +2085,7 @@ class App:
         self._framed(btns, tr('Save'), self._save_fees, same, strong=True).master.pack_configure(padx=(8,0))
         self._framed(btns, tr('Cancel'), dlg.destroy, same)
         for v in self._fee_vars.values():
-            for name in ('price', 'unit', 'since'):
+            for name in ('price', 'unit', 'since', 'off'):
                 v[name].trace_add('write', lambda *_: self._add_fees())
         self._add_fees()
         screens.scale_tree(dlg, self._scale)
@@ -2093,12 +2127,12 @@ class App:
         self._add_fees()
 
     def _read_fees(self):
-        """{card: (price or None, currency, since)} of the fields, and whether all of them can be read."""
+        """{card: (price or None, currency, since, discount or None)} of the fields, and whether all of them can be read."""
         out, good = {}, True
         for key, v in self._fee_vars.items():
             read = []
-            for field, text, parse in zip(v['fields'], (v['price'].get(), v['since'].get()),
-                                          (subscriptions.parse_price, subscriptions.parse_since)):
+            for field, text, parse in zip(v['fields'], (v['price'].get(), v['since'].get(), v['off'].get()),
+                                          (subscriptions.parse_price, subscriptions.parse_since, subscriptions.parse_discount)):
                 try:
                     read.append(parse(text))
                     field.config(highlightbackground=self._C['muted'], highlightcolor=self._C['accent'])
@@ -2106,19 +2140,24 @@ class App:
                     read.append(None)
                     good = False
                     field.config(highlightbackground=self._C['avoid'], highlightcolor=self._C['avoid'])
-            out[key] = read[0], v['unit'].get(), read[1]
+            out[key] = read[0], v['unit'].get(), read[1], read[2]
         return out, good
 
     def _add_fees(self):
         rows, _good = self._read_fees()
-        month = [(price, unit) for price, unit, _since in rows.values() if price is not None]
-        paid = [(price * subscriptions.payments(since), unit) for price, unit, since in rows.values() if price is not None and since]
+        import api_chart                                 # it draws with this module
+        pays = {key: (subscriptions.less(price, off), unit, since) for key, (price, unit, since, off) in rows.items()}
+        for key, (price, unit, _since) in pays.items():
+            self._fee_vars[key]['pays'].config(text='–' if price is None else api_chart.money(price, unit))
+        month = [(price, unit) for price, unit, _since in pays.values() if price is not None]
+        paid = [(price * subscriptions.payments(since), unit) for price, unit, since in pays.values() if price is not None and since]
         self._fee_out[0].config(text=self._fee_sum(month, self._fee_region.get()))
         self._fee_out[1].config(text=self._fee_sum(paid, self._fee_region.get()))
-        missing = sum(price is None for price, _unit, _since in rows.values())
+        missing = sum(price is None for price, _unit, _since in pays.values())
         self._fee_note.config(text=(tr('Without a price: {}. Enter what you pay.', missing) + '\n' if missing else '') + tr(
             'Known prices are of {}, for the web, with VAT (US: before tax). An app store or a discount can differ: then enter your own. '
-            'Paid so far counts every month at this price.', language.day(datetime.date.fromisoformat(subscriptions.READ), True)))
+            'Paid so far counts every month at this price.', language.day(datetime.date.fromisoformat(subscriptions.READ), True)) + '\n' + tr(
+            'Student discount: tick it if you have one. ClaWus knows those of Mistral Pro and GitHub Copilot; for the others enter the percentage.'))
 
     def _save_fees(self):
         rows, good = self._read_fees()
@@ -2128,14 +2167,17 @@ class App:
         self.S['region'] = self._fee_region.get()
         if self._rates:
             self.S['rates'] = self._rates               # for the sum in the settings until they are asked again
-        for key, (price, unit, since) in rows.items():
+        for key, (price, unit, since, off) in rows.items():
             cfg = self.S['services'][key]
             cfg.pop('fee', None)
             cfg.pop('since', None)
+            cfg.pop('student', None)
             if price is not None and (price, unit) != self._fee_vars[key]['known']:
                 cfg['fee'] = [price, unit]
             if since:
                 cfg['since'] = since
+            if off:
+                cfg['student'] = off
         if save_cfg(self.S) is False:
             from tkinter import messagebox
             self.S['region'], self.S['services'] = before
@@ -2587,6 +2629,14 @@ class App:
         for part in (price, unit):
             part.trace_add('write', fee_typed)
         self._cfg_vars.update(price=price, unit=unit, price_field=field, known=known)
+        line = tk.Frame(page, bg=C['card'])
+        line.pack(fill='x', pady=(0,4))
+        tk.Label(line, text=tr('Student discount (%)'), font=(self._F,9), fg=C['text'], bg=C['card']).pack(side='left')
+        box, off, off_field = self._student(line, cfg.get('off_typed', subscriptions.discount(cfg)),
+                                            lambda: (base(key), self._fee_plan(key, cfg)))
+        box.pack(side='right')
+        off.trace_add('write', lambda *_: cfg.update(off_typed=off.get()))       # the draft's
+        self._cfg_vars.update(student=box, off=off, off_field=off_field)
 
         if base(key) in collectors.FOLDERS and mode.get() == 'auto':
             folder = cfg.get('folder') or ''
@@ -2709,12 +2759,18 @@ class App:
         if v['en'].get():
             cfg.pop('count', None)
         cfg.update(enabled=bool(v['en'].get()), mode=v['mode'].get(), plan=v['plan'].get())
-        try:
-            price = subscriptions.parse_price(v['price'].get())
-        except ValueError:
-            v['price_field'].config(highlightbackground=self._C['avoid'], highlightcolor=self._C['avoid'])
-            v['price_field'].focus_set()
-            return
+        read = []
+        for name, field, parse in (('price', 'price_field', subscriptions.parse_price), ('off', 'off_field', subscriptions.parse_discount)):
+            try:
+                read.append(parse(v[name].get()))
+            except ValueError:
+                v[field].config(highlightbackground=self._C['avoid'], highlightcolor=self._C['avoid'])
+                v[field].focus_set()
+                return
+        price, off = read
+        cfg.pop('student', None)
+        if off:
+            cfg['student'] = off
         cfg.pop('fee', None)                             # empty: back to the known price
         if price is not None and (price, v['unit'].get()) != v['known']:
             cfg['fee'] = [price, v['unit'].get()]

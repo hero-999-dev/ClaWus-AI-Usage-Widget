@@ -37,6 +37,9 @@ for _plan, _net in (('Plus', 36.99), ('Premium', 139.99), ('Super', 464.99), ('U
 # the same price in dollars everywhere, before tax; Mistral asks the same number in euros
 DOLLARS = {('cursor', 'Pro'): 20, ('cursor', 'Ultra'): 200, ('mistral', 'Pro'): 14.99,
            ('grok', 'Plus'): 8, ('grok', 'Premium'): 30, ('grok', 'Super'): 100, ('grok', 'Ultra'): 200}
+# Student discounts in percent that the makers offer themselves, read on 2 January 2027: Mistral asks 5.99 instead of
+# 14.99 for up to 12 months, GitHub gives Copilot to verified students for nothing. Cursor's and ChatGPT's have ended.
+STUDENT = {('mistral', 'Pro'): 60.04, ('copilot', None): 100}
 FREE = (('mistral', 'Free'), ('mistral', 'EDU'), ('antigravity', 'Free'), ('grok', 'Free'))
 
 RATES_URL = 'https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml'
@@ -83,6 +86,32 @@ def parse_price(text):
     return float(text.replace(',', '.'))
 
 
+def parse_discount(text):
+    """"50", "12,5" or "50 %" as a number up to 100. None for nothing or 0; ValueError for anything else."""
+    off = parse_price(text.replace('%', ''))
+    if off and off > 100:
+        raise ValueError
+    return off or None
+
+
+def student(service, plan):
+    """The maker's own student discount in percent, or None when there is none that is known."""
+    return STUDENT.get((service, plan)) or STUDENT.get((service, None))
+
+
+def discount(cfg):
+    """The student discount the user has set for a card, in percent, or None."""
+    off = cfg.get('student')
+    return off if type(off) in (int, float) and 0 < off <= 100 else None
+
+
+def less(price, off):
+    """A price after the discount. With 100 percent off it is 0, also when the price itself is not known."""
+    if off == 100:
+        return 0
+    return price if price is None or not off else round(price * (100 - off) / 100, 2)
+
+
 def parse_since(text, today=None):
     """"03.2026", "3/2026" or "2026-03" as "2026-03". '' for nothing; ValueError for anything else or the future."""
     text, today = text.strip(), today or date.today()
@@ -104,7 +133,7 @@ def payments(since, today=None):
 
 
 def fee(cfg, region, service, plan):
-    """(price, currency) of a card: the user's own before the known one. None when neither is there."""
+    """(price, currency) of a card: the user's own before the known one, without a discount. None when neither is there."""
     own = cfg.get('fee')
     if isinstance(own, (list, tuple)) and len(own) == 2 and type(own[0]) in (int, float) and own[0] >= 0 and own[1] in CURRENCIES:
         return own[0], own[1]
