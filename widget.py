@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 3.7.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 3.8.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -174,7 +174,7 @@ SETTING_HELP = {
     'Style': 'The shape of the popup.\nPixel: mono font, block bars.\nClassic: Segoe UI, smooth bars.',
     'Theme': 'The colours of the popup. Every theme works with both styles.\n'
              'Dark: Dark, Mocha, Macchiato, Frappe.  Light: Light, Latte.',
-    'Subscriptions': 'What your subscriptions cost per month, all together.\nClick Change for the prices, your region and what you have paid so far.',
+    'Subscriptions': 'What your subscriptions cost per month, and what you have paid so far.',
     'Limits': 'What the bars and percentages show.\nUsed: how much is spent.\nLeft: how much remains.\n'
               'The colours mean the same in both.',
     'Filter': 'For colour-blind eyes: changes the colours of the limits\n'
@@ -1033,6 +1033,7 @@ class App:
             pystray.MenuItem(lambda _i: tr('Open / Close'), self._tray_click, default=True),
             pystray.MenuItem(lambda _i: tr('Refresh now'), self._tray_refresh),
             pystray.MenuItem(lambda _i: tr('Token usage'), lambda *_: self._root.after(0, self._open_tokens)),
+            pystray.MenuItem(lambda _i: tr('Subscriptions'), lambda *_: self._root.after(0, self._open_fees)),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(lambda _i: tr('Limit alerts'), lambda *_: self._root.after(0, self._on_alerts),
                              checked=lambda _i: bool(self.S.get('alerts', True))),
@@ -1296,8 +1297,8 @@ class App:
         pop.geometry(f"{W}x{H}+{sw-W-12}+{sh-H-56}")
         self._pop = pop
         pop.bind('<Button-1>', self._clicked_popup)
-        pop.bind('<Escape>', lambda _e: self._close_settings() or self._tokens and self._tokens.leave() or self._close_tokens())
-        pop.bind('<Return>', lambda e: self._tokens and self._tokens._open_key(e))
+        pop.bind('<Escape>', lambda _e: self._close_settings() or self._tokens and self._tokens.leave() or self._close_tokens() or self._close_fees())
+        pop.bind('<Return>', lambda e: self._tokens._open_key(e) if self._tokens else self._fees and self._save_fees())
         for key, by in (('<Left>', -1), ('<Right>', 1)):
             pop.bind(key, lambda e, by=by: self._tokens and self._tokens._step(e, by))
 
@@ -1350,6 +1351,7 @@ class App:
         """A service was switched on or off: build both styles again for the new number of cards.
         The old ones stay on screen until the new one covers them."""
         self._close_tokens(leaving=False)
+        self._close_fees()
         self._close_settings()
         self._settle_use()
         if self._office:
@@ -1387,7 +1389,7 @@ class App:
     _behind = False          # True while the style that is not on screen gets built
 
     # ── the two styles, kept side by side ─────────────────────────────────────
-    _VIEW = ('_fees_btn', '_fees_sum', '_outer', '_grid', '_tokens_btn', '_cards', '_api_cards', '_office', '_refresh_btn', '_settings_btn', '_add_btn', '_panel', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides', '_words')
+    _VIEW = ('_fees_btn', '_limits_btn', '_outer', '_grid', '_tokens_btn', '_cards', '_api_cards', '_office', '_refresh_btn', '_settings_btn', '_add_btn', '_panel', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides', '_words')
 
     def _keep_view(self):
         """Remember the widgets (and the colours they wear) of the style on screen."""
@@ -1407,7 +1409,7 @@ class App:
         self._suv.set(self.S['startup'])
         self._lv.set(self.S['show'] == 'left')
         self._show_side()
-        self._name_tokens()
+        self._name_tabs()
         self._sync_cards()
         self._refresh()
         self._fit_height()
@@ -1449,6 +1451,8 @@ class App:
         chart = self._charts.get(self._pixel)
         if chart:                            # its room is kept free: a new height repaints everything, which takes seconds
             self._need['chart'] = need - self._grid.winfo_reqheight() + chart.need
+        if self._fees:                       # kept after the page is closed, for the same reason
+            self._need['fees'] = need - self._grid.winfo_reqheight() + self._fees.winfo_reqheight() + self._px(8)
         height = max(self._need.values())
         _left, top, _right, bottom = self._work_area()
         size = round(popup_width(self._cols) * self._scale), min(height, bottom - top)
@@ -1494,10 +1498,16 @@ class App:
         self._hover_help(settings, lambda: '' if self._settings_open else
                          tr('Look, limits, start with Windows, add a service, refresh.'))
 
-        self._tokens_btn = tokens = self._framed(h, '', lambda: self._close_tokens() or self._open_tokens())
-        tokens.master.pack_configure(padx=(0,8))
-        self._worded(self._name_tokens)
-        self._hover_help(tokens, lambda: tr('Back to the limits.' if self._tokens else 'Tokens used per day, as a chart.'))
+        # the three pages, in this order from the left
+        self._tokens_btn = tokens = self._framed(h, '', self._tokens_tab)
+        self._fees_btn = fees = self._framed(h, '', self._open_fees)
+        self._limits_btn = limits = self._framed(h, '', lambda: self._close_fees() or self._close_tokens())
+        for tab, gap in ((tokens, 18), (fees, 4), (limits, 4)):
+            tab.master.pack_configure(padx=(0,gap))
+        self._worded(self._name_tabs)
+        self._hover_help(tokens, 'Tokens used per day, as a chart.')
+        self._hover_help(fees, SETTING_HELP['Subscriptions'])
+        self._hover_help(limits, lambda: tr('Back to the limits.') if self._tokens or self._fees else '')
 
         update = self._framed(h, '', self._do_update, width=13)
         update.master.pack_forget()
@@ -1534,7 +1544,8 @@ class App:
         # without the panel a short last row is stretched: its cards are wider, nothing stays empty
         rest = 0 if self._orchestra else len(keys) % cols
         for c in range(cols):
-            grid.columnconfigure(c, weight=1, uniform='cards')
+            # the width they get anyway: without it the Orchestra panel makes the columns below it wider
+            grid.columnconfigure(c, weight=1, uniform='cards', minsize=362)
         last = tk.Frame(grid, bg=C['bg'])
         if rest:
             last.grid(row=len(keys) // cols, column=0, columnspan=cols, sticky='nsew')
@@ -1913,15 +1924,6 @@ class App:
         self._worded(lambda: tick.config(text=tr('Start with Windows')))
         self._hover_help(tick, SETTING_HELP['Startup'])
 
-        row = tk.Frame(panel, bg=C['card'])
-        row.grid(row=label('Subscriptions'), column=1, sticky='w', pady=4)
-        self._fees_sum = tk.Label(row, font=(self._F,9), fg=C['text'], bg=C['card'])
-        self._fees_sum.pack(side='left', padx=(0,8))
-        self._fees_btn = fees = self._framed(row, tr('Change'), self._open_fees)
-        self._worded(lambda: (self._button_text(fees, tr('Change')), self._show_fees()))
-        for part in (self._fees_sum, fees):
-            self._hover_help(part, SETTING_HELP['Subscriptions'])
-
         foot = tk.Frame(panel, bg=C['card'])
         foot.grid(row=panel.grid_size()[1], column=0, columnspan=2, sticky='ew', pady=(8,0))
         same = lambda: max(12, len(tr('Add')) + 2, len(tr('Refresh')))
@@ -1933,7 +1935,9 @@ class App:
         self._hover_help(add, 'Show another service, or connect an API')
 
     # ── what the subscriptions cost ──────────────────────────────────────────
-    _rates, _rates_at, _fees_dlg = None, 0, None
+    _rates, _rates_at = None, 0
+    _fees = None                         # the page with the prices, over the cards
+    _fee_draft = {}                      # {card: {field: text}} typed but not saved, '' for the region: it outlives the page
 
     def _fee_rows(self):
         """The cards that stand for a subscription: every one on screen; the API has its own page."""
@@ -1989,13 +1993,8 @@ class App:
         mixed = len(parts) == 1 and any(unit != into and value for value, unit in sums) and parts[0][1] == into
         return ('≈ ' if mixed else '') + ' + '.join(api_chart.money(*part) for part in parts) if parts else '–'
 
-    def _show_fees(self):
-        """The monthly sum in the settings."""
-        found = [self._fee(k) for k in self._fee_rows()]
-        self._fees_sum.config(text=self._fee_sum([f for f in found if f], self._region()))
-
     def _ask_rates(self):
-        """The day's exchange rates, asked for only when the window with the prices is opened."""
+        """The day's exchange rates, asked for only when the page with the prices is opened."""
         if self._rates and time.time() - self._rates_at < 12 * 3600:
             return
         got = []
@@ -2012,98 +2011,128 @@ class App:
                 self._root.after(200, look)
             elif got[0]:
                 self._rates, self._rates_at = got[0], time.time()
-                self._show_fees()
-                if self._fees_dlg and self._fees_dlg.winfo_exists():
+                if self._fees:
                     self._add_fees()
         threading.Thread(target=ask, daemon=True).start()
         self._root.after(200, look)
 
     def _open_fees(self):
-        C = self._C
-        self._fees_dlg = dlg = tk.Toplevel(self._pop)
-        dlg.withdraw()
-        dlg.title(tr('Subscriptions'))
-        dlg.configure(bg=C['bg'])
-        dlg.resizable(False, False)
-        dlg.attributes('-topmost', True)
-        dlg.bind('<Escape>', lambda _event: dlg.destroy())
-        dlg.bind('<Return>', lambda _event: self._save_fees())
-        top = tk.Frame(dlg, bg=C['bg'])
-        top.pack(fill='x', padx=16, pady=(14,8))
-        tk.Label(top, text=tr('Region'), font=(self._F,10,'bold'), fg=C['accent'], bg=C['bg']).pack(side='left')
-        self._fee_region = region = tk.StringVar(master=dlg, value=self._region())
-        names = sorted(subscriptions.REGIONS, key=lambda c: (c == 'XX', tr(subscriptions.REGIONS[c][0])))
-        pick = self._combo(top, region, names, 20, lambda c: tr(subscriptions.REGIONS[c][0]))
-        pick.pack(side='right')
+        """Show the prices of the subscriptions in the place of the cards."""
+        if self._fees:
+            return
+        if not self._visible:
+            self._show()
+        if self._office:
+            self._office.close()
+        self._close_settings()
+        self._name_tabs('fees')
+        self._close_tokens()
+        self._fees = self._fee_page()
+        self._name_tabs()
+        self._fit_height()
+        self._ask_rates()
+        self._fees.focus_force()                         # for Escape
 
-        body = tk.Frame(dlg, bg=C['card'], padx=14, pady=10, highlightbackground=C['border'],
-                        highlightthickness=2 if self._pixel else 1)
-        body.pack(fill='both', padx=16)
+    def _close_fees(self):
+        """Back to the cards. True if the page was there. What was typed and not saved waits for the next time."""
+        old, self._fees = self._fees, None
+        if not old:
+            return False
+        old.destroy()
+        self._name_tabs()
+        return True
+
+    def _renew_fees(self):
+        """Another style or language, or other prices: the open page is built again."""
+        if self._fees:
+            self._fees.destroy()
+            self._fees = self._fee_page()
+            self._name_tabs()
+            self._fit_height()
+
+    def _fee_page(self):
+        C, kept, draft = self._C, len(self._words), self._fee_draft
+        page = tk.Frame(self._grid, bg=C['card'], highlightbackground=C['border'], highlightthickness=2 if self._pixel else 1)
+        top = tk.Frame(page, bg=C['card'])
+        top.pack(fill='x', padx=16, pady=(10,6))
+        tk.Label(top, text=tr('Subscriptions'), font=(self._F,13,'bold'), fg=C['text'], bg=C['card']).pack(side='left')
+        self._fee_region = region = tk.StringVar(master=page, value=draft.get('', self._region()))
+        names = sorted(subscriptions.REGIONS, key=lambda c: (c == 'XX', tr(subscriptions.REGIONS[c][0])))
+        self._combo(top, region, names, 20, lambda c: tr(subscriptions.REGIONS[c][0])).pack(side='right')
+        tk.Label(top, text=tr('Region'), font=(self._F,9), fg=C['muted'], bg=C['card']).pack(side='right', padx=(0,8))
+
+        sums = tk.Frame(page, bg=C['card'])
+        sums.pack(fill='x', padx=16)
+        self._fee_out = []
+        for column, (head, color) in enumerate((('Total per month', 'accent'), ('Paid so far (estimate)', 'text'))):
+            tk.Label(sums, text=tr(head), font=(self._F,9), fg=C['muted'], bg=C['card']
+                     ).grid(row=0, column=column, sticky='w', padx=(0,40))
+            out = tk.Label(sums, font=(self._F,14,'bold'), fg=C[color], bg=C['card'])
+            out.grid(row=1, column=column, sticky='w', padx=(0,40))
+            self._fee_out.append(out)
+        # only there while something is not saved
+        self._fee_btns = btns = tk.Frame(sums, bg=C['card'])
+        sums.columnconfigure(2, weight=1)
+        same = max(8, len(tr('Save')), len(tr('Cancel')))
+        self._framed(btns, tr('Save'), self._save_fees, same, strong=True).master.pack_configure(padx=(8,0))
+        self._framed(btns, tr('Cancel'), self._undo_fees, same)
+
+        body = tk.Frame(page, bg=C['card'])
+        body.pack(fill='x', padx=16, pady=(8,0))
         for column, head in ((0, 'Service'), (1, 'Plan'), (2, 'Per month'), (4, 'Student discount (%)'), (5, 'You pay'),
                              (6, 'Since (month.year)')):
             tk.Label(body, text=tr(head), font=(self._F,8), fg=C['muted'], bg=C['card']
-                     ).grid(row=0, column=column, columnspan=2 if column == 2 else 1, sticky='w', padx=(0,14))
+                     ).grid(row=0, column=column, columnspan=2 if column == 2 else 1, sticky='w', padx=(0,8))
+            body.columnconfigure(column, weight=column not in (2, 6))
         self._fee_vars = {}
         for row, key in enumerate(self._fee_rows(), 1):
             cfg = self.S['services'][key]
             tk.Label(body, text=SERVICES[key]['name'], font=(self._F,9,'bold'), fg=C['text'], bg=C['card']
-                     ).grid(row=row, column=0, sticky='w', padx=(0,14), pady=3)
+                     ).grid(row=row, column=0, sticky='w', padx=(0,8), pady=3)
             tk.Label(body, text=self._fee_plan(key) or '–', font=(self._F,9), fg=C['muted'], bg=C['card']
-                     ).grid(row=row, column=1, sticky='w', padx=(0,14))
+                     ).grid(row=row, column=1, sticky='w', padx=(0,8))
             since = str(cfg.get('since') or '')
-            v = self._fee_vars[key] = dict(price=tk.StringVar(master=dlg), unit=tk.StringVar(master=dlg),
-                                           since=tk.StringVar(master=dlg, value=f'{since[5:]}.{since[:4]}' if since else ''), known=None)
-            own = cfg.get('fee') and self._full_fee(key)
-            self._offer_fee(key, own)
-            price = self._entry(body, v['price'], 9)
+            v = self._fee_vars[key] = dict(price=tk.StringVar(master=page), unit=tk.StringVar(master=page),
+                                           since=tk.StringVar(master=page, value=f'{since[5:]}.{since[:4]}' if since else ''), known=None)
+            self._offer_fee(key, cfg.get('fee') and self._full_fee(key))
+            price = self._entry(body, v['price'], 8)
             price.master.grid(row=row, column=2, sticky='w', padx=(0,4))
-            self._combo(body, v['unit'], subscriptions.CURRENCIES, 5).grid(row=row, column=3, sticky='w', padx=(0,14))
-            start = self._entry(body, v['since'], 9)
+            self._combo(body, v['unit'], subscriptions.CURRENCIES, 5).grid(row=row, column=3, sticky='w', padx=(0,8))
+            start = self._entry(body, v['since'], 8)
             start.master.grid(row=row, column=6, sticky='w')
             v['student'], v['off'], off = self._student(body, subscriptions.discount(cfg), lambda k=key: (base(k), self._fee_plan(k)))
-            v['student'].grid(row=row, column=4, sticky='w', padx=(0,14))
+            v['student'].grid(row=row, column=4, sticky='w', padx=(0,8))
             v['pays'] = tk.Label(body, font=(self._F,9), fg=C['text'], bg=C['card'])
-            v['pays'].grid(row=row, column=5, sticky='w', padx=(0,14))
+            v['pays'].grid(row=row, column=5, sticky='w', padx=(0,8))
             v['fields'] = price, start, off
+            v['offered'].update(since=v['since'].get(), off=v['off'].get())
+            for name, text in draft.get(key, {}).items():
+                v[name].set(text)
         region.trace_add('write', lambda *_: self._fee_region_changed())
-
-        sums = tk.Frame(dlg, bg=C['bg'])
-        sums.pack(fill='x', padx=16, pady=(10,0))
-        sums.columnconfigure(1, weight=1)
-        self._fee_out = []
-        for row, (head, color) in enumerate((('Total per month', 'accent'), ('Paid so far (estimate)', 'text'))):
-            tk.Label(sums, text=tr(head), font=(self._F,10,'bold'), fg=C['text'], bg=C['bg']).grid(row=row, column=0, sticky='w')
-            out = tk.Label(sums, font=(self._F,10,'bold'), fg=C[color], bg=C['bg'])
-            out.grid(row=row, column=1, sticky='e')
-            self._fee_out.append(out)
-        self._fee_note = tk.Label(dlg, font=(self._F,8), fg=C['muted'], bg=C['bg'], wraplength=560, justify='left', anchor='w')
-        self._fee_note.pack(fill='x', padx=16, pady=(8,0))
-
-        btns = tk.Frame(dlg, bg=C['bg'])
-        btns.pack(fill='x', padx=16, pady=(10,14))
-        same = max(8, len(tr('Save')), len(tr('Cancel')))
-        self._framed(btns, tr('Save'), self._save_fees, same, strong=True).master.pack_configure(padx=(8,0))
-        self._framed(btns, tr('Cancel'), dlg.destroy, same)
+        self._fee_note = tk.Label(page, font=(self._F,8), fg=C['muted'], bg=C['card'], justify='left', anchor='w',
+                                  wraplength=popup_width(self._cols) - 80)
+        self._fee_note.pack(fill='x', padx=16, pady=(8,8))
         for v in self._fee_vars.values():
             for name in ('price', 'unit', 'since', 'off'):
                 v[name].trace_add('write', lambda *_: self._add_fees())
         self._add_fees()
-        screens.scale_tree(dlg, self._scale)
-        self._title_bar(dlg)
-        dlg.update_idletasks()
-        left, top_edge, right, bottom = self._work_area()
-        w, h = dlg.winfo_reqwidth(), dlg.winfo_reqheight() + self._px(40)
-        x = self._pop.winfo_rootx() + (self._pop.winfo_width() - w) // 2
-        dlg.geometry('+%d+%d' % (max(left + 8, min(x, right - w - 8)),
-                                 max(top_edge + 8, min(self._pop.winfo_rooty() + 40, bottom - h))))
-        self._ask_rates()
-        reveal(dlg)
+        del self._words[kept:]                           # a new language builds the page again
+        screens.scale_tree(page, self._scale)
+        px = self._px
+        page.place(x=px(4), y=px(4), relwidth=1, relheight=1, width=-px(8), height=-px(8))
+        return page
+
+    def _undo_fees(self):
+        self._fee_draft = {}
+        self._renew_fees()
+        self._fees.focus_set()                           # the field that had it is gone
 
     def _offer_fee(self, key, own=None):
         """Put the user's own price, or the known one of the region, into the fields."""
         v, region = self._fee_vars[key], self._fee_region.get()
         v['known'] = subscriptions.known(region, base(key), self._fee_plan(key))
         price, unit = self._fee_fields(own or v['known'], region)
+        v.setdefault('offered', {}).update(price=price, unit=unit)
         v['price'].set(price)
         v['unit'].set(unit)
 
@@ -2144,7 +2173,17 @@ class App:
         return out, good
 
     def _add_fees(self):
+        """After every change: the sums, what the user pays, and whether there is something to save."""
         rows, _good = self._read_fees()
+        typed = {key: {name: v[name].get() for name, text in v['offered'].items() if v[name].get() != text}
+                 for key, v in self._fee_vars.items()}
+        self._fee_draft = {key: texts for key, texts in typed.items() if texts}
+        if self._fee_region.get() != self._region():
+            self._fee_draft[''] = self._fee_region.get()
+        if self._fee_draft:
+            self._fee_btns.grid(row=0, column=2, rowspan=2, sticky='e')
+        else:
+            self._fee_btns.grid_remove()
         import api_chart                                 # it draws with this module
         pays = {key: (subscriptions.less(price, off), unit, since) for key, (price, unit, since, off) in rows.items()}
         for key, (price, unit, _since) in pays.items():
@@ -2161,7 +2200,7 @@ class App:
 
     def _save_fees(self):
         rows, good = self._read_fees()
-        if not good:
+        if not good or not self._fee_draft:
             return
         before = self.S.get('region', ''), copy.deepcopy(self.S['services'])
         self.S['region'] = self._fee_region.get()
@@ -2181,16 +2220,14 @@ class App:
         if save_cfg(self.S) is False:
             from tkinter import messagebox
             self.S['region'], self.S['services'] = before
-            messagebox.showerror('ClaWus', tr('Could not save your settings.'), parent=self._fees_dlg)
+            messagebox.showerror('ClaWus', tr('Could not save your settings.'), parent=self._pop)
             return
-        self._fees_dlg.destroy()
-        self._show_fees()
+        self._undo_fees()                                # all of it is saved now
 
     _settings_open = False
 
     def _toggle_settings(self):
         if not self._close_settings():
-            self._show_fees()
             self._settings_open = True
             if self._office:
                 self._office.close()
@@ -2843,7 +2880,7 @@ class App:
         else:
             self._sync_cards()
         self._sync_settings(key)
-        self._show_fees()
+        self._renew_fees()
         self._recompute()
         self._rescan(force=True)
 
@@ -2948,6 +2985,7 @@ class App:
         self._show_update()
         self._need = {**self._need, **heights}
         self._renew_tokens(words=True)
+        self._renew_fees()
         self._fit_height()
 
     def _rebuild(self):
@@ -2964,6 +3002,7 @@ class App:
             self._office = None
             self._build_content()
         self._renew_tokens()
+        self._renew_fees()
         self._place_settings()
 
     def _logo(self):
@@ -3137,7 +3176,8 @@ class App:
         if self._office:
             self._office.close()
         self._close_settings()
-        self._name_tokens(True)
+        self._close_fees()
+        self._name_tabs('tokens')
         self._pop.update_idletasks()                     # the click is answered before the chart is drawn
         self._tokens = self._chart()
         self._tokens.show()
@@ -3193,7 +3233,7 @@ class App:
         if self._tokens is not old:
             self._tokens.show()
             old.close() if words else old.hide()
-        self._name_tokens()
+        self._name_tabs()
         self._fit_height()
 
     def _close_tokens(self, leaving=True):
@@ -3202,7 +3242,7 @@ class App:
         old, self._tokens = self._tokens, None
         if not old:
             return False
-        self._name_tokens()
+        self._name_tabs()
         self._pop.update_idletasks()
         old.hide()
         self._token_inside = ()
@@ -3215,10 +3255,24 @@ class App:
         self._api_follow()
         return True
 
-    def _name_tokens(self, opening=False):
-        """The button says where it leads; it is as wide as the longer of its two names."""
-        names = tr('Token usage'), tr('Limits')
-        self._button_text(self._tokens_btn, names[bool(self._tokens or opening)], max(map(len, names)))
+    def _tokens_tab(self):
+        """The tab of the token chart; over the API costs it leads to the chart as well."""
+        if self._tokens and self._tokens.api:
+            self._api_home = False
+            self._tokens.leave()
+        else:
+            self._open_tokens()
+
+    def _name_tabs(self, now=None):
+        """Name the three tabs and fill the one of the page on screen, or of `now`, which is about to open."""
+        now = now or ('tokens' if self._tokens else 'fees' if self._fees else 'limits')
+        for key, tab, name in (('limits', self._limits_btn, 'Limits'), ('fees', self._fees_btn, 'Subscriptions'),
+                               ('tokens', self._tokens_btn, 'Token usage')):
+            fg, bg, on, frame = (self._C[c] for c in (('on_accent', 'accent', 'on_accent', 'accent') if key == now else
+                                                     ('text', 'bg', 'accent', 'muted')))
+            tab.config(fg=fg, bg=bg, activeforeground=on, activebackground=bg)
+            tab.master.config(bg=frame)
+            self._button_text(tab, tr(name))
 
     def _hide(self):
         self._visible = False
@@ -3231,6 +3285,7 @@ class App:
             self._office.close()
         self._pop.withdraw()                    # gives the keyboard back to the program before
         self._close_tokens()                    # the next opening shows the limits
+        self._close_fees()
         self._root.after(100, self._park)
 
     def _park(self):

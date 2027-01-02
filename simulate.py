@@ -14,13 +14,23 @@ from PIL import ImageGrab
 import widget
 
 OUT = Path(__file__).parent / 'simulation'
-EXTRA = ['Grok', 'Kimi', 'Qwen', 'DeepSeek', 'Perplexity', 'Windsurf']
 CURSOR = dict(h5='Auto', week='API', month='Total')          # its three rows are all monthly
 COPILOT = dict(h5='Premium', week='Chat', month='Code')      # so are these; only the first has a limit
+# The rows of the newer services, as their own answers give them: slot -> (percent, hours to the reset, what its name needs)
+NEWER = dict(
+    opencode=dict(h5=(44, 2, {}), week=(63, 90, {}), month=(31, 400, {})),
+    hermes=dict(h5=(17, 9, dict(label='Day', period='day')), week=(52, 60, {}), month=(36, 300, {})),
+    grok=dict(month=(20, 500, {})),
+    glm=dict(h5=(67, 1, {}), week=(48, 100, {}), month=(9, 450, dict(label='MCP', period='month'))),
+    kimi=dict(h5=(26, 4, {}), week=(83, 30, {})),
+    minimax=dict(h5=(5, 4, {}), week=(14, 120, {})))
 USED = [(38, 59, 29), (12, 92, 10), (22, 71, 45), (8, 34, 74), (55, 18, 91)]
 
 
 def fake(key, _s, _nu, now_l, remote=None):
+    if key in NEWER:
+        return {w: dict(pct=NEWER[key][w][0], reset_l=now_l + datetime.timedelta(hours=NEWER[key][w][1]), used=None, limit=1)
+                if w in NEWER[key] else dict(na=True, pct=None, note=None) for w, _ in widget.WINDOWS}
     values = USED[list(widget.SERVICES).index(key) % len(USED)]
     hours = dict(h5=3, week=77, month=210) if key not in ('cursor', 'copilot') else dict.fromkeys(CURSOR, 210)
     if key == 'copilot':
@@ -31,8 +41,6 @@ def fake(key, _s, _nu, now_l, remote=None):
 
 
 def main(counts=range(0, 13)):
-    for name in EXTRA:
-        widget.SERVICES[name.lower()] = dict(widget.SERVICES['cursor'], name=name)
     app_class = widget.App
     app_class._start_tray = app_class._start_loops = lambda self: None
     app_class._rescan = lambda self, force=False: None
@@ -44,6 +52,8 @@ def main(counts=range(0, 13)):
     for key, rows in (('cursor', CURSOR), ('copilot', COPILOT)):
         app._remote[key] = {w: dict(label=name, period='month') for w, name in rows.items()}
     app._remote['copilot']['h5']['pct'] = 29             # a row that is not weekly or 5-hourly needs a reading
+    for key, rows in NEWER.items():
+        app._remote[key] = {w: dict(rows[w][2], pct=rows[w][0]) if w in rows else {'na': True} for w, _ in widget.WINDOWS}
     app._show()
     OUT.mkdir(exist_ok=True)
     sizes = {}

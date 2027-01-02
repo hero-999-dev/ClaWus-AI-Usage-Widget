@@ -124,6 +124,11 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(list(p.parent.iterdir()), [p])
 
 
+def marked(app):
+    """The tabs that are drawn as the open one."""
+    return [n for n in ('_limits_btn', '_fees_btn', '_tokens_btn') if getattr(app, n).cget('bg') == app._C['accent']]
+
+
 class WidgetLayout(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -453,7 +458,7 @@ class WidgetLayout(unittest.TestCase):
                 a._open_tokens()
                 win = a._tokens
                 self.assertIs(win.frame.master, a._grid)                          # in the place of the cards
-                self.assertIn(widget.tr('Limits'), a._tokens_btn.cget('text'))
+                self.assertEqual(marked(a), ['_tokens_btn'])
                 for span, bars in (('7', 7), ('10', 10), ('15', 15), ('60', 60), ('90', 90), ('all', 39 + 1), ('7', 7)):
                     win.span.set(span)
                     self.assertEqual((len(win.rows), len(win.dates)), (bars, bars), span)
@@ -511,7 +516,7 @@ class WidgetLayout(unittest.TestCase):
                 self.assertEqual((a._open_tokens(), a._tokens), (None, win))      # a second click opens no second one
                 self.assertTrue(a._close_tokens())
                 self.assertFalse(a._close_tokens())
-                self.assertIn(widget.tr('Token usage'), a._tokens_btn.cget('text'))
+                self.assertEqual(marked(a), ['_limits_btn'])
                 a._open_tokens()                                                  # the choice is remembered
                 self.assertEqual((a._tokens.service.get(), a._tokens.span.get()), ('mistral', '30'))
                 win = a._tokens
@@ -1516,20 +1521,22 @@ class WidgetLayout(unittest.TestCase):
                 a._set_scale(scale)
                 with patch.object(a, '_show'), patch.object(widget.api_usage.Store, 'refresh'), patch.object(widget, 'reveal'), \
                         patch.object(a, '_best_scale', return_value=scale):
+                    with patch.object(a, '_ask_rates'):
+                        a._open_fees()
+                    a._fee_vars['claude']['since'].set('01.2026')           # Save and Cancel are there
+                    found = boxes(a._fees)
+                    a._undo_fees()
                     a._open_api()
                     a._open_config('claude', adding=True)
                     a._explain()
-                    with patch.object(a, '_ask_rates'):
-                        a._open_fees()
-                    found = boxes(a._outer) + boxes(a._cfg_dlg) + boxes(a._about) + boxes(a._fees_dlg)
-                    a._fees_dlg.destroy()
+                    found += boxes(a._outer) + boxes(a._cfg_dlg) + boxes(a._about)
                     a._cfg_dlg.destroy()
                     a._about.destroy()
                     a._close_tokens()
                 self.assertGreater(len(found), 20)
                 self.assertEqual([f for f in found if f[0] != widget.screens.px(widget.screens.BOX, scale)], [], (style, scale))
 
-    def test_the_window_with_the_prices_of_the_subscriptions(self):
+    def test_the_page_with_the_prices_of_the_subscriptions(self):
         a = self.app
         cfg = a.S['services']
         cfg['codex'].update(plan='Pro', mode='auto', tier='Pro 100')
@@ -1541,13 +1548,15 @@ class WidgetLayout(unittest.TestCase):
         cfg['claude'].update(plan='Max 5x')
         cfg['codex'].update(plan='Pro')
         rates = {'EUR': 1.0, 'USD': 1.25, 'PLN': 5.0, 'GBP': .8, 'TRY': 50.0, 'BRL': 6.0}
-        with patch.object(widget, 'reveal'), patch.object(a, '_ask_rates') as asked:
-            a._show_fees()
-            self.assertEqual(a._fees_sum.cget('text'), '$120.00')           # Claude 100, Cursor 20, Codex not known
-            asked.assert_not_called()                                       # not before the window is opened
+        with patch.object(a, '_show'), patch.object(a, '_ask_rates') as asked:
+            a._toggle_settings()
+            a._close_settings()
+            asked.assert_not_called()                                       # not before the page is opened
             a._open_fees()
             asked.assert_called_once()
             v, out = a._fee_vars, a._fee_out
+            self.assertEqual(out[0].cget('text'), '$120.00')                # Claude 100, Cursor 20, Codex not known
+            self.assertFalse(a._fee_btns.winfo_manager())                   # nothing to save yet
             self.assertEqual(list(v), [k for k in widget.SERVICES if cfg[k]['enabled']])
             self.assertEqual([v[k]['price'].get() for k in ('claude', 'codex', 'mistral')], ['100', '', '0'])
             self.assertIn('Without a price: 1.', a._fee_note.cget('text'))
@@ -1577,10 +1586,89 @@ class WidgetLayout(unittest.TestCase):
             cfg = a.S['services']
             self.assertEqual((a.S['region'], cfg['codex']['fee'], cfg['claude']['since']), ('DE', [400.5, 'PLN'], '2026-01'))
             self.assertNotIn('fee', cfg['claude'])                          # a known price follows the table
-            self.assertEqual(a._fees_sum.cget('text'), '≈ €206.24')
-            a._open_fees()
+            self.assertEqual((a._fee_out[0].cget('text'), a._fee_draft), ('≈ €206.24', {}))
+            self.assertFalse(a._fee_btns.winfo_manager())
             self.assertEqual((a._fee_vars['codex']['price'].get(), a._fee_vars['claude']['since'].get()), ('400.50', '01.2026'))
-            a._fees_dlg.destroy()
+
+    def test_the_tabs(self):
+        a = self.app
+        store = a._token_store = widget.token_usage.Store(self.path)
+        store.start = lambda: None
+        a.S['region'] = 'US'
+        self.addCleanup(widget.language.use, 'en')
+        with patch.object(a, '_show'), patch.object(a, '_ask_rates'), patch.object(widget.api_usage.Store, 'refresh'):
+            a._pop.update_idletasks()
+            tabs = [a._limits_btn, a._fees_btn, a._tokens_btn]
+            self.assertEqual([t.cget('text') for t in tabs], ['Limits', 'Subscriptions', 'Token usage'])
+            order = [w for w in tabs[0].master.master.pack_slaves() if w in [t.master for t in tabs]]
+            self.assertEqual(order, [t.master for t in reversed(tabs)])      # packed from the right
+            words = len(a._words)
+            for tab, page in (('_fees_btn', '_fees'), ('_tokens_btn', '_tokens'), ('_fees_btn', '_fees'), ('_limits_btn', None)):
+                getattr(a, tab).invoke()
+                self.assertEqual(marked(a), [tab])
+                self.assertEqual([p for p in ('_fees', '_tokens') if getattr(a, p)], [page] if page else [])
+            self.assertEqual(len(a._words), words)
+            a._open_api()
+            a._tokens_btn.invoke()                                          # from the API costs to the chart
+            self.assertFalse(a._tokens.api)
+            a._fees_btn.invoke()
+            page = a._fees
+            a._fees_btn.invoke()
+            self.assertIs(a._fees, page)                                    # no second one
+            self.assertGreaterEqual(a._H, a._outer.winfo_reqheight() - a._grid.winfo_reqheight() + page.winfo_reqheight())
+
+            a._fee_vars['claude']['price'].set('77')                        # typed, not saved: it outlives all of this
+            a._fee_region.set('DE')
+            for code, style in (('de', 'Classic'), ('en', 'Pixel')):
+                a._langv.set(code)
+                a._on_language()
+                a.S['style'] = style
+                a._rebuild()
+                self.assertEqual((a._fee_vars['claude']['price'].get(), a._fee_region.get(), marked(a)), ('77', 'DE', ['_fees_btn']))
+                self.assertIs(a._fees.master, a._grid)
+            a._tokens_btn.invoke()
+            a._fees_btn.invoke()
+            self.assertEqual(a._fee_vars['claude']['price'].get(), '77')
+            self.assertTrue(a._fee_btns.winfo_manager())
+            a._undo_fees()
+            self.assertEqual((a._fee_region.get(), a._fee_btns.winfo_manager()), ('US', ''))
+            self.assertNotEqual(a._fee_vars['claude']['price'].get(), '77')
+            a._relayout()
+            self.assertEqual((a._fees, marked(a)), (None, ['_limits_btn']))
+            a._open_fees()
+            a._hide()
+            self.assertEqual((a._fees, marked(a)), (None, ['_limits_btn']))
+
+    def test_the_settings_do_not_have_the_subscriptions(self):
+        a, found = self.app, []
+        stack = [a._panel]
+        while stack:
+            w = stack.pop()
+            stack.extend(w.winfo_children())
+            if w.winfo_class() in ('Label', 'Button'):
+                found.append(w.cget('text'))
+        self.assertGreater(len(found), 5)
+        self.assertNotIn('Subscriptions', found)
+
+    def test_every_card_has_the_same_width(self):
+        a = self.app
+        for style in widget.STYLES:
+            a.S['style'] = style
+            a._rebuild()
+            for count in (2, 5, 9, 10, 11):                                 # with 10 the Orchestra panel spans two columns
+                for i, c in enumerate(a.S['services'].values()):
+                    c['enabled'] = i < count
+                a._relayout()
+                a._pop.update_idletasks()
+                a._grid.master.update_idletasks()
+                columns = range(a._cols)
+                wide = a._W - 2 * a._px(14)
+                a._grid.grid_propagate(False)
+                a._grid.configure(width=wide)
+                a._pop.geometry(f'{a._W}x{a._H}')
+                a._pop.update_idletasks()
+                sizes = [a._grid.grid_bbox(c, 0)[2] for c in columns]
+                self.assertLessEqual(max(sizes) - min(sizes), 1, (style, count, sizes))
 
     def test_the_price_in_the_settings_of_a_card(self):
         a = self.app
@@ -1632,7 +1720,7 @@ class WidgetLayout(unittest.TestCase):
         def save(window):
             with patch.object(widget, 'save_cfg', return_value=True), patch.object(a, '_rescan'):
                 window()
-        with patch.object(widget, 'reveal'), patch.object(a, '_ask_rates'):
+        with patch.object(widget, 'reveal'), patch.object(a, '_show'), patch.object(a, '_ask_rates'):
             a._open_fees()
             v = a._fee_vars
             self.assertIn('Without a price: 1.', a._fee_note.cget('text'))
@@ -1651,8 +1739,8 @@ class WidgetLayout(unittest.TestCase):
             cfg = a.S['services']
             self.assertEqual([cfg[k].get('student') for k in ('mistral', 'copilot', 'claude')], [60.04, 100, 25])
             self.assertNotIn('fee', cfg['claude'])                          # the full price still follows the table
-            self.assertEqual(a._fees_sum.cget('text'), '$80.99')
-            a._open_fees()                                                  # the field shows the full price again
+            self.assertEqual(a._fee_out[0].cget('text'), '$80.99')
+            # the field shows the full price again
             self.assertEqual((a._fee_vars['claude']['price'].get(), a._fee_vars['claude']['off'].get()), ('100', '25'))
             a._fee_vars['mistral']['student'].tick.invoke()                 # the tick off: no discount
             self.assertEqual(a._fee_vars['mistral']['pays'].cget('text'), '$14.99')
