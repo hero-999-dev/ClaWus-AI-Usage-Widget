@@ -4,9 +4,11 @@ import tkinter as tk
 import tkinter.font as tkfont
 from datetime import date, datetime, timedelta
 
+import collectors
 import language
 import prices
 import screens
+import token_usage
 from language import tr
 
 NAMES = {'claude': 'Claude', 'codex': 'Codex', 'mistral': 'Mistral Vibe', 'antigravity': 'Antigravity', 'cursor': 'Cursor',
@@ -143,12 +145,10 @@ class View:
         # kept across openings: whoever looks at Codex looks at Codex again
         self.service = tk.StringVar(dlg, owner.__dict__.get('_token_view', ('all', '7'))[0])
         self.span = tk.StringVar(dlg, owner.__dict__.get('_token_view', ('all', '7'))[1])
-        services = {'all': tr('All services'), **NAMES}
-        self.named = self._named()
-        if self.service.get() not in ('all', *self.named):
-            self.service.set('all')
-        self.choices = ['all', *self.named]
-        self.services = owner._combo(top, self.service, self.choices, 17, services.get)
+        self.named, self.offers = self._named(), self._offers()
+        self._keep_choice()
+        self.choices = list(self.offers)
+        self.services = owner._combo(top, self.service, self.choices, 17, lambda key: self.offers.get(key, key))
         self.services.pack(side='right')
         spans = owner._combo(top, self.span, list(SPANS), 17, lambda n: tr('All time') if n == 'all' else tr('Today') if n == '1' else tr('Last {} days', n))
         spans.pack(side='right', padx=(0, 8))
@@ -327,11 +327,33 @@ class View:
 
     def _state(self):
         done = self.store.progress
-        return date.today(), self.store.version, None if done is None else int(done * 100), self.store.failed, self._inside()
+        return date.today(), self.store.version, None if done is None else int(done * 100), self.store.failed, self._inside(), tuple(self._offers().items())
 
     def _named(self):
         """The services the list and the key of the colours name."""
         return [k for k in NAMES if k not in IF_USED or any(k in rows for rows in self.store.days.values())]
+
+    def _offers(self):
+        """{choice: its text} of the list: every service, and each account of one that has several with counts."""
+        offers, counted = {'all': tr('All services')}, {key for row in self.store.accounts.get('days', {}).values() for key in row}
+        for service in self._named():
+            offers[service] = NAMES[service]
+            more = {f'{service}:{token_usage.home(folder)}': key for key, folder in list(collectors.ACCOUNTS.items())
+                    if folder and collectors.base(key) == service}
+            more = {choice: key for choice, key in more.items() if choice in counted}
+            if more:
+                offers[service] = tr('{}: all accounts', NAMES[service])
+                for choice, key in {**({f'{service}:': service} if f'{service}:' in counted else {}), **more}.items():
+                    name = self.owner._service_name(key)
+                    name = name if len(name) <= 24 else name[:23] + '…'
+                    offers[choice] = f'{name} ({key})' if name in offers.values() else name      # the list tells them apart by their text
+        return offers
+
+    def _keep_choice(self):
+        """An account that is gone from the list gives way to its service."""
+        if self.service.get() not in self.offers:
+            service = self.service.get().split(':')[0]
+            self.service.set(service if service in self.offers else 'all')
 
     def _name_services(self, named):
         for column in range(IN_A_ROW):                   # each as wide as its text, the rest shared out
@@ -383,9 +405,12 @@ class View:
         self._seen = self._state()
         if self.named != self._named():                  # the first count has found another service
             self.named = self._named()
-            self.choices[:] = ['all', *self.named]
-            self.services.rename()
             self._name_services(self.named)
+        if self.offers != self._offers():
+            self.offers = self._offers()
+            self._keep_choice()
+            self.choices[:] = self.offers
+            self.services.rename()
         today = date.today()
         span, service = self.span.get(), self.service.get()
         inside = self._inside()
@@ -403,7 +428,10 @@ class View:
         self.size = size = bar_days(n)
         self.years = (today - last).days + n > 300       # the same day may come twice
         n = -(-n // size) * size
-        counts = self.store.hours if self.hourly else self.store.days
+        # one account has its counts apart, in the same form
+        found = self.store.accounts if ':' in service else vars(self.store)
+        by_day, by_hour, models, costs = (found.get(name, {}) for name in ('days', 'hours', 'models', 'costs'))
+        counts = by_hour if self.hourly else by_day
         days = ([datetime(last.year, last.month, last.day, hour) for hour in range(24)] if self.hourly else
                 [last - timedelta(days=i) for i in range(n - 1, -1, -1)])
         self.dates = days[::size]                        # the first day of each bar
@@ -411,7 +439,7 @@ class View:
         single = parts(counts, days, service)
         self.parts = together(single, size)
         self.highest = max(((sum(row), day) for row, day in zip(single, days)), key=lambda x: x[0])
-        self.inks = [pair[0] for pair in self.colors.values()] if service == 'all' else self.colors[service]
+        self.inks = [pair[0] for pair in self.colors.values()] if service == 'all' else self.colors[service.split(':')[0]]
         for i, (widget, place) in enumerate(self._places):
             if (i < 2) == (service == 'all'):            # the first two belong to the chart of all services
                 widget.pack(**place)
@@ -423,7 +451,7 @@ class View:
         else:
             for swatch, ink in zip(self.swatches, self.inks):
                 swatch.config(bg=ink)
-            self._name_models([last] if self.hourly else days, service)
+            self._name_models(by_day, models, costs, [last] if self.hourly else days, service)
         self.title.config(text=self._name_days(*inside[-1]) if inside else tr('Token usage'))
         if inside:
             self.back.master.pack(side='left', padx=(0, 8), before=self.title)
@@ -431,7 +459,7 @@ class View:
             self.back.master.pack_forget()
         for n, key in enumerate(('input', 'cache', 'output')):
             self.sums[key].config(text=number(sum(row[n] for row in self.rows)))
-        money, bare = spent(self.store.days, self.store.models, self.store.costs, [last] if self.hourly else days, service)
+        money, bare = spent(by_day, models, costs, [last] if self.hourly else days, service)
         self.sums['cost'].config(text=self._dollars(money) if money or not bare else '—')
         self.bare.config(text='(' + tr('{} without a price', number(bare)) + ')' if bare else '')
         self.draw()
@@ -441,12 +469,12 @@ class View:
         import api_chart                                 # it draws with this module
         return '≈ ' + api_chart.money(money)
 
-    def _name_models(self, dates, service):
-        found = by_model(self.store.days, self.store.models, dates, service)
+    def _name_models(self, by_day, models, spending, dates, service):
+        found = by_model(by_day, models, dates, service)
         whole = sum(n for _name, n in found)
         costs = {}
         for day in dates:
-            for name, money in self.store.costs.get(day.isoformat(), {}).get(service, {}).items():
+            for name, money in spending.get(day.isoformat(), {}).get(service, {}).items():
                 costs[name] = costs.get(name, 0) + money
         named = [(tr('Unknown model') if name is None else name, n) for name, n in found]
         if len(named) > MODELS:

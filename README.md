@@ -1,4 +1,4 @@
-# ClaWus 3.4.0
+# ClaWus 3.5.0
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Cursor, Mistral, Antigravity and Copilot in one small window, and what your own API costs if you connect a key.
 
@@ -34,7 +34,7 @@ See how much of your AI limits you have used, next to the Windows clock. ClaWus 
 
 **Claude or Codex in another folder:** click **...** on the card, then **Choose…** beside **Sign-in folder**. Limits and tokens are then read from that folder. Tokens already counted stay.
 
-**Several accounts of one service:** this works for every service except Antigravity. Open **Settings**, click **Add**, then **another account**, and give it a name, which you can change later in the card's settings. After you save, press the button on the new card. Each account has its own card, limits and messages; up to five for each service.
+**Several accounts of one service:** this works for every service except Antigravity. Open **Settings**, click **Add**, then **another account**, and give it a name, which you can change later in the card's settings. After you save, press the button on the new card. Each account has its own card, limits and messages; up to five for each service. In **Token usage**, the list of services also has each account whose logs are on this computer; the tokens of Cursor and Mistral accounts are not told apart.
 
 - **Claude, ChatGPT, Copilot, Grok, OpenCode and Hermes** get a sign-in folder for each account. To use the account in a terminal, set `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GROK_HOME` or `HERMES_HOME` to that folder. OpenCode needs two: `XDG_DATA_HOME` and `XDG_STATE_HOME`.
 - **Cursor** opens its page in your browser. Sign in there with the other account.

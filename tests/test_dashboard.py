@@ -537,6 +537,44 @@ class WidgetLayout(unittest.TestCase):
                 a._close_tokens()
                 a._token_view = ('all', '7')
 
+    def test_the_token_chart_of_one_account(self):
+        a, day = self.app, date.today().isoformat()
+        store = a._token_store = widget.token_usage.Store(self.path)
+        store.start = a._show = lambda: None
+        mine = f"claude:{widget.token_usage.home('work')}"
+        store.days = {day: {'claude': (30, 3, 3), 'codex': (7, 7, 7)}}
+        apart = {'days': {day: {'claude:': (10, 1, 1), mine: (20, 2, 2)}}, 'models': {day: {mine: {'m1': 22}}}, 'costs': {day: {mine: {'m1': 1.5}}}}
+        services = {**widget.SERVICES, 'claude-2': {**widget.SERVICES['claude'], 'name': 'Claude Work'}}
+        with patch.dict(widget.SERVICES, services), patch.dict(widget.collectors.ACCOUNTS, {'claude-2': 'work'}, clear=True), \
+                patch.dict(a.S['services'], {'claude-2': {'enabled': False}}):
+            for style in widget.STYLES:
+                store.accounts = {}
+                a.S['style'] = style
+                a._rebuild()
+                a._token_view = ('all', '7')
+                a._open_tokens()
+                win = a._tokens
+                self.assertEqual(win.choices, ['all', 'claude', 'codex', 'mistral'])
+                store.accounts = apart
+                store.version += 1
+                win._watch()
+                self.assertEqual(win.choices, ['all', 'claude', 'claude:', mine, 'codex', 'mistral'])
+                self.assertEqual(win.services.cget('values')[1:4], ('Claude: all accounts', a._service_name('claude'), 'Claude Work'))
+                win.services.shown.set('Claude Work')
+                self.assertEqual((win.service.get(), win.rows[-1], win.sums['cost'].cget('text')), (mine, (20, 2, 2), '≈ $1.50'))
+                self.assertEqual(win.cells[0][1].cget('text'), 'm1')
+                self.assertEqual([s.cget('bg') for s in win.swatches], list(win.colors['claude']))
+                win.service.set('claude:')
+                self.assertEqual(win.rows[-1], (10, 1, 1))
+                win.service.set('claude')
+                self.assertEqual(win.rows[-1], (30, 3, 3))
+                win.service.set(mine)
+                with patch.dict(widget.collectors.ACCOUNTS, {}, clear=True):             # removed: its service instead
+                    store.version += 1
+                    win._watch()
+                    self.assertEqual((win.service.get(), win.rows[-1], win.services.get()), ('claude', (30, 3, 3), 'Claude'))
+                a._close_tokens()
+
     def test_the_models_and_the_hours_of_a_day(self):
         a = self.app
         today = date.today()

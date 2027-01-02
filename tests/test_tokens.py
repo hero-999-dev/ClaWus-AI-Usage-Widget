@@ -209,6 +209,36 @@ class Counts(Home):
             with patch.dict(os.environ, token_usage.share_accounts(['claude', 'claude-2'])):
                 self.assertTrue(token_usage._whole_off('claude'))
 
+    def test_the_accounts_of_a_service_are_also_counted_apart(self):
+        work, other = self.home / 'work', self.home / 'work2'
+        first = self.put(self.LOG, claude('m1', 1, 1))
+        self.assertEqual((self.today(), self.store.accounts), ((11, 0, 1), {}))          # one account: nothing to tell apart
+        log = self.put('work/projects/p/b.jsonl', claude('m2', 2, 3, 4))
+        self.put('work2/projects/p/c.jsonl', claude('m3', 5, 5))
+        self.put('.codex/sessions/a.jsonl', event(100, 90, 40, 10))
+        mine = f'claude:{token_usage.home(work)}'
+        with patch.dict(collectors.ACCOUNTS, {'claude-2': str(work), 'claude-3': str(other), 'mistral-2': ''}, clear=True):
+            self.assertEqual(self.today(), (38, 4, 9))                                   # the sum stays as it was
+            days = self.store.accounts['days'][TODAY]
+            self.assertEqual(days, {'claude:': (11, 0, 1), mine: (12, 4, 3), f'claude:{token_usage.home(other)}': (15, 0, 5)})
+            self.assertEqual(self.store.accounts['models'][TODAY][mine], {'claude-x-1': 15})
+            self.assertEqual({k for row in self.store.accounts['hours'].values() for k in row}, set(days))
+            shown = token_usage.Store()
+            shown._look(self.store.path)
+            self.assertEqual((shown.accounts['days'][TODAY][mine], shown.days[TODAY]['claude']), ([12, 4, 3], (38, 4, 9)))
+            log.unlink()                                                                 # its account stays known
+            self.today()
+            self.assertEqual(self.store.accounts['days'][TODAY][mine], (12, 4, 3))
+        with patch.dict(collectors.ACCOUNTS, {'claude-2': str(first.parents[2])}, clear=True):      # the folder became another account's
+            self.today()
+            self.assertEqual(self.store.accounts['days'][TODAY][f'claude:{token_usage.home(first.parents[2])}'], (11, 0, 1))
+
+    def test_a_folder_that_only_begins_alike_is_not_the_account(self):
+        with patch.dict(collectors.ACCOUNTS, {'claude-2': str(self.home / 'work')}, clear=True):
+            self.assertIsNone(token_usage._home('claude', self.home / 'work2' / 'a'))
+            self.assertIsNone(token_usage._home('codex', self.home / 'work' / 'a'))
+            self.assertEqual(token_usage._home('claude', self.home / 'work' / 'a'), token_usage.home(self.home / 'work'))
+
     def test_a_count_stops_when_a_service_is_switched_off(self):
         off, asked = [], []
         def command(_path):

@@ -1984,6 +1984,9 @@ TEXT = {
          "Una chiave è salvata. Scrivine un’altra per sostituirla.",
          "Klucz jest zapisany. Wpisz inny, aby go zastąpić.",
          "Há uma chave salva. Digite outra para substituí-la."),
+    "{}: all accounts":
+        ("{}: bütün hesaplar", "{}: alle Konten", "{}: todas las cuentas", "{} : tous les comptes", "{}: tutti gli account",
+         "{}: wszystkie konta", "{}: todas as contas"),
     "{}: another account":
         ("{}: başka hesap",
          "{}: weiteres Konto",

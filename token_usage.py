@@ -150,6 +150,21 @@ def _folders():
                                  if folder and key not in off and collectors.base(key) in bases)]))      # without one it has no logs of its own
 
 
+def home(folder):
+    """What the counts know an additional account by: its folder, so that one added later does not inherit
+    the counts of an account that was removed."""
+    return _hash(os.path.normcase(str(Path(folder))))
+
+
+def _home(service, path):
+    """The additional account a log or database belongs to, None for the first one of its service."""
+    path = os.path.normcase(str(path))
+    for key, folder in _accounts().items():
+        if folder and collectors.base(key) == service and path.startswith(os.path.join(os.path.normcase(str(Path(folder))), '')):
+            return home(folder)
+    return None
+
+
 def _accounts():
     return dict(collectors.ACCOUNTS or json.loads(os.environ.get('CLAWUS_ACCOUNTS') or '{}'))
 
@@ -253,6 +268,8 @@ class Store:
         self.hours = {}             # the same per hour, {'2026-12-25T14:00:00': ...}
         self.models = {}            # {'2026-12-25': {'claude': {model: input + output}}}, only the answers whose log names it
         self.costs = {}             # the same in dollars at the API prices, only the models with a price
+        self.accounts = {}          # the same four under 'days', 'hours', 'models' and 'costs', but per account of the services that
+        #                             have several: 'claude:' is the first one, 'claude:<home()>' an additional one
         self.version = 0            # goes up with every new result
         self.progress = None        # 0..1 while counting
         self.failed = False
@@ -316,8 +333,9 @@ class Store:
                 days, hours = ({at: {k: tuple(v) for k, v in rows.items()} for at, rows in json.loads(text or '{}').items()}
                                for text in (*found[2:4], '')[:2])
                 models, costs = (json.loads(text or '{}') for text in (*found[4:6], '', '')[:2])
-                if (days, hours, models, costs) != (self.days, self.hours, self.models, self.costs):
-                    self.days, self.hours, self.models, self.costs = days, hours, models, costs
+                accounts = json.loads((*found[6:7], '')[0] or '{}')
+                if (days, hours, models, costs, accounts) != (self.days, self.hours, self.models, self.costs, self.accounts):
+                    self.days, self.hours, self.models, self.costs, self.accounts = days, hours, models, costs, accounts
                     self.version += 1
         except (sqlite3.Error, ValueError):             # being written, new or damaged: work() sees to it
             pass
@@ -397,6 +415,7 @@ class Counter:
     def __init__(self, path):
         self.path = path
         self.days, self.hours, self.models, self.costs = {}, {}, {}, {}
+        self.accounts = {}
         self.progress = 0
 
     def read(self):
@@ -409,13 +428,14 @@ class Counter:
                 ' cache INTEGER, output INTEGER, file INTEGER);'
                 'CREATE TABLE IF NOT EXISTS names(id INTEGER PRIMARY KEY, model TEXT);'     # apart: older versions still count
                 'CREATE TABLE IF NOT EXISTS writes(id INTEGER PRIMARY KEY, short INTEGER, long INTEGER);'      # to the cache, part of input
+                'CREATE TABLE IF NOT EXISTS homes(file INTEGER PRIMARY KEY, home INTEGER);'     # logs of additional accounts
                 'CREATE TABLE IF NOT EXISTS result(id INTEGER PRIMARY KEY, progress REAL, days TEXT, hours TEXT);')
             if db.execute('PRAGMA user_version').fetchone()[0] != _FORMAT:
                 db.execute('DELETE FROM files')          # read every log once more for its older answers
                 db.execute(f'PRAGMA user_version={_FORMAT}')
             for table, column, kind in (('files', 'tail', 'INTEGER'), ('files', 'model', 'TEXT'),
                                         ('result', 'hours', 'TEXT'), ('result', 'models', 'TEXT'),
-                                        ('result', 'costs', 'TEXT')):
+                                        ('result', 'costs', 'TEXT'), ('result', 'accounts', 'TEXT')):
                 if column not in [c[1] for c in db.execute(f'PRAGMA table_info({table})')]:
                     db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
             # the names Vibe's settings give to a model; without the table every session is read once more for them
@@ -424,11 +444,14 @@ class Counter:
             known = {row[0]: row[1:] for row in db.execute('SELECT id, read, changed, records, tail, model FROM files')}
             self._orchestra(db, since)
             self._databases(db, since)
+            files = _files(since)
+            self._belong(db, [*((service, path) for service, path, *_rest in files), *(('opencode', path) for path in _opencode_files()),
+                              *(('hermes', path) for path in _hermes_files())])
             if db.execute('SELECT 1 FROM answers LIMIT 1').fetchone():
                 self._publish(db)
             todo = []
             sessions = {}
-            for service, path, size, changed in _files(since):
+            for service, path, size, changed in files:
                 if service == 'mistral':
                     sessions[_hash(str(path))] = path
                 old = known.get(_hash(str(path)))
@@ -471,6 +494,18 @@ class Counter:
             self._publish(db)
         finally:
             db.close()
+
+    @staticmethod
+    def _belong(db, files):
+        """Note which account each log belongs to. That stays known when the log is deleted."""
+        known = dict(db.execute('SELECT file, home FROM homes'))
+        for service, path in files:
+            file, owner = _hash(str(path)), _home(service, path)
+            if known.get(file) != owner:
+                if owner is None:
+                    db.execute('DELETE FROM homes WHERE file=?', (file,))
+                else:
+                    db.execute('INSERT OR REPLACE INTO homes VALUES(?,?)', (file, owner))
 
     @staticmethod
     def _ahead(todo):
@@ -520,31 +555,39 @@ class Counter:
 
     def _publish(self, db):
         self.days, self.hours, self.models, self.costs = {}, {}, {}, {}
+        whole, apart = (self.days, self.hours, self.models, self.costs), ({}, {}, {}, {})
+        homes = {}                                       # {service: its accounts with counts}
         # one line per model: an alias counts as its model, unless it stood for two
         real = dict(db.execute('SELECT alias, min(model) FROM aliases GROUP BY alias HAVING count(*)=1'))
         # by quarters of an hour, the smallest step between time zones: SQLite's own local time is slow
         # how long the prompt was is only known where an answer stands for one: not for the totals of a session or call
         steps = ' + '.join(f'(input + cache > {n})' for n in prices.STEPS)
         ledgers = ','.join(str(_hash(str(path))) for path in _ledgers())
-        for at, service, model, step, *counts, short, long in db.execute(
+        for at, service, model, step, owner, *counts, short, long in db.execute(
                 "SELECT at / 900 * 900, service, model,"
-                f" CASE WHEN service IN ('claude', 'codex', 'opencode') AND file NOT IN ({ledgers}) THEN {steps} ELSE 0 END,"
+                f" CASE WHEN service IN ('claude', 'codex', 'opencode') AND file NOT IN ({ledgers}) THEN {steps} ELSE 0 END, home,"
                 ' sum(input), sum(cache), sum(output), total(short), total(long)'
-                ' FROM answers LEFT JOIN names USING(id) LEFT JOIN writes USING(id) GROUP BY 1, 2, 3, 4'):
+                ' FROM answers LEFT JOIN names USING(id) LEFT JOIN writes USING(id) LEFT JOIN homes USING(file) GROUP BY 1, 2, 3, 4, 5'):
             hour = time.strftime('%Y-%m-%dT%H:00:00', time.localtime(at))
-            for found, at in (self.days, hour[:10]), (self.hours, hour):
-                row = found.setdefault(at, {})
-                row[service] = tuple(map(sum, zip(row.get(service, (0, 0, 0)), counts)))
+            cost = None
             if model:
                 model = real.get(model, model) if service == 'mistral' else model
-                row = self.models.setdefault(hour[:10], {}).setdefault(service, {})
-                row[model] = row.get(model, 0) + counts[0] + counts[2]
                 cost = prices.cost(model, counts[0], short, long, counts[1], counts[2], step)
-                if cost is not None:
-                    row = self.costs.setdefault(hour[:10], {}).setdefault(service, {})
-                    row[model] = row.get(model, 0) + cost
-        db.execute('INSERT OR REPLACE INTO result(id, progress, days, hours, models, costs) VALUES(1,?,?,?,?,?)',
-                   (self.progress, *map(json.dumps, (self.days, self.hours, self.models, self.costs))))
+            account = f"{service}:{'' if owner is None else owner}"
+            homes.setdefault(service, set()).add(account)
+            for (days, hours, models, costs), key in (whole, service), (apart, account):
+                for found, at in (days, hour[:10]), (hours, hour):
+                    row = found.setdefault(at, {})
+                    row[key] = tuple(map(sum, zip(row.get(key, (0, 0, 0)), counts)))
+                for found, more in (models, counts[0] + counts[2] if model else None), (costs, cost):
+                    if more is not None:
+                        row = found.setdefault(hour[:10], {}).setdefault(key, {})
+                        row[model] = row.get(model, 0) + more
+        several = {account for accounts in homes.values() if len(accounts) > 1 for account in accounts}
+        self.accounts = {name: {at: kept for at, row in found.items() if (kept := {k: v for k, v in row.items() if k in several})}
+                         for name, found in zip(('days', 'hours', 'models', 'costs'), apart)} if several else {}
+        db.execute('INSERT OR REPLACE INTO result(id, progress, days, hours, models, costs, accounts) VALUES(1,?,?,?,?,?,?)',
+                   (self.progress, *map(json.dumps, (self.days, self.hours, self.models, self.costs, self.accounts))))
         db.commit()
 
     @staticmethod

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 3.4.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 3.5.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -977,6 +977,7 @@ class App:
         cb.shown = shown                     # Tk forgets a variable once Python lets go of it
         if words:
             def name():
+                text.clear()             # in the order of `values`, without those that are gone
                 text.update({v: words(v) for v in values})
                 value.clear()
                 value.update({t: v for v, t in text.items()})
@@ -2831,6 +2832,10 @@ class App:
         self._tokens.show()
         self._fit_height()
         self._tokens.frame.focus_force()                 # for the arrow keys and Escape
+
+    @staticmethod
+    def _service_name(key):
+        return SERVICES[key]['name'].split(' /')[0]
 
     def _switched_off(self):
         """The services and accounts without a card: their logs are not read for the token chart either."""
