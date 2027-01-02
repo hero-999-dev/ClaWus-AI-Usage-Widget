@@ -257,7 +257,7 @@ class Panel:
         for idx, row in enumerate(self.metrics['rows'], 1):
             used = row.get('used')
             pct = '—' if used is None else f'{round(max(0, 100 - used), 3) if left else used:g}%'
-            color = c['muted'] if not row['fresh'] else c['avoid' if used >= 90 else 'good' if used >= 70 else 'best']
+            color = c['muted'] if not row['fresh'] else self.owner.level_color(used)
             line(idx, [row['name'], tr(row.get('scope', '—')), tr(row.get('period', '—')), pct, row.get('money') or '—',
                        self._date(row.get('reset')), self._date(row.get('observed')), tr(row['state'])], color)
         widths = [max(font.measure(text) for text, font, _fg in column) + px(18)

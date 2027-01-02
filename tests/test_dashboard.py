@@ -229,7 +229,7 @@ class WidgetLayout(unittest.TestCase):
         self.assertEqual(len(told), 1)
         self.assertIn('Antigravity 3P 5h: 96% used', told[0])
         self.assertEqual(self.shown('antigravity')[2], ('3P 5h', '96%'))
-        self.assertEqual(a._cards['antigravity']['dot'].cget('bg'), a.dc('avoid'))
+        self.assertEqual(a._cards['antigravity']['dot'].cget('bg'), a.dc('avoid').lower())
         self.assertEqual(self.read(self.antigravity(96)), [])
         told = self.read(self.antigravity(2))                           # the row changes back: one message, no false one
         self.assertEqual(len(told), 1)
@@ -251,7 +251,7 @@ class WidgetLayout(unittest.TestCase):
         self.assertEqual(card['rows']['h5']['pct'].cget('fg'), a._C['muted'])
         self.assertEqual((card['dot'].cget('bg'), a._pcts('claude')), (widget.NO_READING, []))
         self.read({'claude_remote': {'h5': {'pct': 96, 'reset': reset}}}, {'claude': time.time()})
-        self.assertEqual((card['dot'].cget('bg'), a._pcts('claude')), (a.dc('avoid'), [96]))
+        self.assertEqual((card['dot'].cget('bg'), a._pcts('claude')), (a.dc('avoid').lower(), [96]))
         # Two windows of one service can have two ages: only the old one is grey, and it gives no message.
         a.S['told'] = {'claude': {'h5': 0, 'week': 0}}
         told = self.read({'claude_remote': {'h5': {'pct': 82, 'reset': reset, 'observed': time.time()},
@@ -879,6 +879,28 @@ class WidgetLayout(unittest.TestCase):
             for low in range(90):
                 self.assertLess(max(abs(x - y) for x, y in zip(at(low), at(low + 1))), 16)
         self.assertEqual(len({at(p) for p in range(0, 91, 10)}), 10)
+
+    def test_a_card_has_the_colour_of_the_tray_icon(self):
+        a = self.app
+        now = datetime.now()
+        a.S['icon'] = 'codex'
+        for pct in (0, 30, 61, 70, 85, 97):
+            a._remote = {'codex': {'week': dict(pct=pct)}}
+            a._usage = {'codex': {'week': dict(pct=pct, reset_l=now + timedelta(days=2), stale=False)}}
+            a._meta = {}
+            a._refresh_cards()
+            card = a._cards['codex']
+            look = widget.blend_status(pct, a.dc)
+            self.assertEqual(a._icon_color(), look)
+            self.assertEqual((card['dot'].cget('bg'), card['rows']['week']['pct'].cget('fg'), card['rows']['week']['bar'].look[1]),
+                             (look,) * 3, pct)
+
+    def test_the_mixed_colours_can_be_read_on_a_card(self):
+        for theme in widget.THEMES:
+            for cf in widget.FILTERS:
+                C = widget.theme_colors(theme, cf)
+                for pct in range(0, 91, 5):
+                    self.assertGreaterEqual(widget.contrast(widget.blend_status(pct, C.__getitem__), C['card']), 4.5, (theme, cf, pct))
 
     def test_the_icon_colour_follows_the_chosen_service(self):
         a = self.app

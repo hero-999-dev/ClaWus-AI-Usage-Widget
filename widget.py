@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 3.6.1 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 3.6.2 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -818,11 +818,6 @@ def blend_status(pct, color):
                                    for a, b in zip(_rgb(color(low)), _rgb(color(high))))
 
 
-def status_of(pct):
-    if pct >= 90: return 'avoid'
-    if pct >= 70: return 'good'
-    return 'best'
-
 def columns_for(n, panel=True):
     """Cards per row for n services, so that every row of the popup is full. The Pixel AI Orchestra
     panel takes the one cell that is left, or a low row of its own under a full block:
@@ -1028,6 +1023,10 @@ class App:
     def dc(self, st):
         return self._C[f'{st}_dot']
 
+    def level_color(self, pct):
+        """The one colour of `pct` percent used: in the cards, the table and the tray icon."""
+        return blend_status(pct, self.dc)
+
     # ── tray ──────────────────────────────────────────────────────────────────
     def _start_tray(self):
         menu = pystray.Menu(
@@ -1201,7 +1200,7 @@ class App:
         else:
             pcts = [p for k, cfg in self.S['services'].items() if cfg.get('enabled') for p in self._pcts(k)]
             pcts += [p for k in self._icon_apis() for p in self._pcts(k)]
-        return blend_status(max(pcts), self.dc) if pcts else NO_READING
+        return self.level_color(max(pcts)) if pcts else NO_READING
 
     def _tray_image(self):
         return make_dot(self._icon_color())
@@ -1832,19 +1831,18 @@ class App:
             for key in ('what', 'total', 'today', 'limit'):
                 card[key].config(text=now[key])
             used = now['used']
-            status = None if used is None else status_of(used)
             if used is None:
                 card['pct'].pack_forget()
                 card['bar'].pack_forget()
             else:
                 shown = max(0, 100 - used) if left else used
-                card['pct'].config(text=f'{min(shown, 999):.0f}%', fg=C[f'{status}_hi'])
+                card['pct'].config(text=f'{min(shown, 999):.0f}%', fg=self.level_color(used))
                 card['pct'].pack(side='right')
                 card['bar'].pack(side='left', padx=(0,4), fill='x', expand=True)
-                self._draw_bar(card['bar'], min(shown, 100), C[f'{status}_hi'])
+                self._draw_bar(card['bar'], min(shown, 100), self.level_color(used))
             card['state'].config(text=api_chart.problem(wrong) if wrong else now['until'], fg=C['avoid_hi' if wrong else 'muted'])
             pcts = self._pcts('api:' + name)             # a low balance too, as on the tray icon
-            card['dot'].config(bg=self.dc(status_of(max(pcts))) if pcts else C['accent'])
+            card['dot'].config(bg=self.level_color(max(pcts)) if pcts else C['accent'])
 
     def _api_sync(self, asked=False):
         """Renew the readings of the connected APIs, also while the popup is closed. The store asks each at most once an hour."""
@@ -3645,7 +3643,6 @@ class App:
                 continue
             u = self._usage.get(key) or {}
             worst = None                         # no current reading: grey, not green
-            rank = {'best': 0, 'good': 1, 'avoid': 2}
             shown = self._windows(key)
             if card.get('out'):
                 if cursor_login.signed(key):
@@ -3688,10 +3685,9 @@ class App:
                     self._draw_bar(r['bar'], 0, C['border'])
                     continue
                 pct = min(d.get('pct', 0), 999)
-                st = status_of(pct)
-                if not old and (worst is None or rank[st] > rank[worst]):
-                    worst = st
-                colour = C['muted'] if old else C[f'{st}_hi']
+                if not old:
+                    worst = max(pct, worst or 0)
+                colour = C['muted'] if old else self.level_color(pct)
                 left = self.S.get('show') == 'left'
                 shown = max(0, 100 - pct) if left else pct
                 r['pct'].config(text=f"{shown:.0f}%", fg=colour)
@@ -3736,7 +3732,7 @@ class App:
                 if note:
                     info = f"{note} · {info}" if info and info != '—' else note
                 r['info'].config(text=info)
-            card['dot'].config(bg=self.dc(worst) if worst else NO_READING)
+            card['dot'].config(bg=NO_READING if worst is None else self.level_color(worst))
 
     def _draw_bar(self, canvas, pct, color, mark=None):
         """`mark`: where the bar would be if the limit were used evenly over its window, 0..1."""

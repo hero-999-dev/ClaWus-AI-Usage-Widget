@@ -1,4 +1,4 @@
-# ClaWus 3.6.1
+# ClaWus 3.6.2
 
 See how much of your AI limits you have used, next to the Windows clock. ClaWus shows Claude, Codex, Cursor, Mistral, Antigravity and Copilot in one small window, and what your own API costs if you connect a key.
 
@@ -61,7 +61,7 @@ A newer Setup keeps your settings. You can uninstall ClaWus under Windows Settin
 ## Use it
 
 - **Open:** click the tray icon. Right-click it for the menu.
-- **Colours:** a bar turns yellow at 70% and red at 90%.
+- **Colours:** a bar flows from green over yellow (70%) to red (90%) as the limit fills up. The tray icon uses the same colours.
 - **White line:** it shows how much of the time has passed. If the bar is past the line, you are using the limit faster than the time passes. Rest the mouse on a bar to read this in words.
 - **Icon colour:** the tray icon flows from green over yellow (70%) to red (90%) as a limit fills up. It follows the fullest limit of all services. To follow one service, right-click the icon, open **Icon colour follows** and choose it. A connected API can be followed too: its colour comes from the limit or budget, and turns red when the balance is low. Its numbers are also in the text you see when you rest the mouse on the icon. Grey means there is no current reading.
 - **Messages:** right-click the tray icon. Under **Warn at** tick the percentages that give a message, from 50% to 95%. Under **Quiet hours** choose from when until when ClaWus stays silent. If a limit passes a level in that time, the message comes afterwards, as long as the limit is still that full. A message that a limit is available again is not sent later. Connected APIs give messages too: when your monthly budget or the provider's limit passes one of these levels, and when the balance falls below 5, in the provider's currency. Change that amount on the page of the API; 0 turns it off.
