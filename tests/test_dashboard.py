@@ -1521,7 +1521,7 @@ class WidgetLayout(unittest.TestCase):
         rates = {'EUR': 1.0, 'USD': 1.25, 'PLN': 5.0, 'GBP': .8, 'TRY': 50.0, 'BRL': 6.0}
         with patch.object(widget, 'reveal'), patch.object(a, '_ask_rates') as asked:
             a._show_fees()
-            self.assertEqual(a._fees_btn.cget('text'), '$120.00')           # Claude 100, Cursor 20, Codex not known
+            self.assertEqual(a._fees_sum.cget('text'), '$120.00')           # Claude 100, Cursor 20, Codex not known
             asked.assert_not_called()                                       # not before the window is opened
             a._open_fees()
             asked.assert_called_once()
@@ -1555,10 +1555,48 @@ class WidgetLayout(unittest.TestCase):
             cfg = a.S['services']
             self.assertEqual((a.S['region'], cfg['codex']['fee'], cfg['claude']['since']), ('DE', [400.5, 'PLN'], '2026-01'))
             self.assertNotIn('fee', cfg['claude'])                          # a known price follows the table
-            self.assertEqual(a._fees_btn.cget('text'), '≈ €206.24')
+            self.assertEqual(a._fees_sum.cget('text'), '≈ €206.24')
             a._open_fees()
             self.assertEqual((a._fee_vars['codex']['price'].get(), a._fee_vars['claude']['since'].get()), ('400.50', '01.2026'))
             a._fees_dlg.destroy()
+
+    def test_the_price_in_the_settings_of_a_card(self):
+        a = self.app
+        a.S['region'] = 'PL'
+        a.S['services']['claude'].update(plan='Max 5x', mode='auto')
+
+        def save():
+            with patch.object(widget, 'save_cfg', return_value=True), patch.object(a, '_rescan'):
+                a._save_config()
+        with patch.object(widget, 'reveal'):
+            a._open_config('claude')
+            v = a._cfg_vars
+            self.assertEqual((v['price'].get(), v['unit'].get()), ('449', 'PLN'))
+            v['plan'].set('Pro')                                            # an untouched price follows the plan
+            a._change_mode()
+            self.assertEqual(a._cfg_vars['price'].get(), '89')
+            a._cfg_vars['price'].set('70,50')
+            a._cfg_vars['plan'].set('Max 5x')                               # a typed one stays
+            a._change_mode()
+            self.assertEqual(a._cfg_vars['price'].get(), '70,50')
+            a._cfg_vars['price'].set('x')                                   # not a price: nothing saved, window stays
+            save()
+            self.assertTrue(a._cfg_dlg.winfo_exists())
+            self.assertNotIn('fee', a.S['services']['claude'])
+            a._cfg_vars['price'].set('70,50')
+            save()
+            self.assertEqual(a.S['services']['claude']['fee'], [70.5, 'PLN'])
+            self.assertNotIn('fee_typed', a.S['services']['claude'])
+            self.assertIn('fee', a.S['services']['claude'])
+            a._open_config('claude')
+            self.assertEqual(a._cfg_vars['price'].get(), '70.50')
+            save()                                                          # saved untouched: still the user's own
+            self.assertEqual(a.S['services']['claude']['fee'], [70.5, 'PLN'])
+            a._open_config('claude')
+            a._cfg_vars['price'].set('')                                    # empty: the known price again
+            save()
+            self.assertNotIn('fee', a.S['services']['claude'])
+            self.assertEqual(a._fee('claude'), (449, 'PLN'))
 
     def test_added_credits_are_a_fourth_row_in_a_card_of_the_same_height(self):
         a = self.app

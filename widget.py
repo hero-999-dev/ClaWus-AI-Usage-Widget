@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 3.6.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 3.6.1 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -174,7 +174,7 @@ SETTING_HELP = {
     'Style': 'The shape of the popup.\nPixel: mono font, block bars.\nClassic: Segoe UI, smooth bars.',
     'Theme': 'The colours of the popup. Every theme works with both styles.\n'
              'Dark: Dark, Mocha, Macchiato, Frappe.  Light: Light, Latte.',
-    'Subscriptions': 'What your subscriptions cost per month, all together.\nClick the sum for the prices, your region and what you have paid so far.',
+    'Subscriptions': 'What your subscriptions cost per month, all together.\nClick Change for the prices, your region and what you have paid so far.',
     'Limits': 'What the bars and percentages show.\nUsed: how much is spent.\nLeft: how much remains.\n'
               'The colours mean the same in both.',
     'Filter': 'For colour-blind eyes: changes the colours of the limits\n'
@@ -1388,7 +1388,7 @@ class App:
     _behind = False          # True while the style that is not on screen gets built
 
     # ── the two styles, kept side by side ─────────────────────────────────────
-    _VIEW = ('_fees_btn', '_outer', '_grid', '_tokens_btn', '_cards', '_api_cards', '_office', '_refresh_btn', '_settings_btn', '_add_btn', '_panel', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides', '_words')
+    _VIEW = ('_fees_btn', '_fees_sum', '_outer', '_grid', '_tokens_btn', '_cards', '_api_cards', '_office', '_refresh_btn', '_settings_btn', '_add_btn', '_panel', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides', '_words')
 
     def _keep_view(self):
         """Remember the widgets (and the colours they wear) of the style on screen."""
@@ -1917,9 +1917,12 @@ class App:
 
         row = tk.Frame(panel, bg=C['card'])
         row.grid(row=label('Subscriptions'), column=1, sticky='w', pady=4)
-        self._fees_btn = fees = self._framed(row, '', self._open_fees)
-        self._worded(self._show_fees)
-        self._hover_help(fees, SETTING_HELP['Subscriptions'])
+        self._fees_sum = tk.Label(row, font=(self._F,9), fg=C['text'], bg=C['card'])
+        self._fees_sum.pack(side='left', padx=(0,8))
+        self._fees_btn = fees = self._framed(row, tr('Change'), self._open_fees)
+        self._worded(lambda: (self._button_text(fees, tr('Change')), self._show_fees()))
+        for part in (self._fees_sum, fees):
+            self._hover_help(part, SETTING_HELP['Subscriptions'])
 
         foot = tk.Frame(panel, bg=C['card'])
         foot.grid(row=panel.grid_size()[1], column=0, columnspan=2, sticky='ew', pady=(8,0))
@@ -1938,9 +1941,9 @@ class App:
         """The cards that stand for a subscription: every one on screen; the API has its own page."""
         return [k for k in SERVICES if self.S['services'].get(k, {}).get('enabled')]
 
-    def _fee_plan(self, key):
+    def _fee_plan(self, key, cfg=None):
         """The plan of a card; some services have no list of plans, they only say a name."""
-        cfg = self.S['services'][key]
+        cfg = cfg or self.S['services'][key]
         if cfg.get('plan') == 'Pro' and cfg['mode'] == 'auto' and cfg.get('tier'):
             return cfg['tier']
         return cfg.get('plan') or str(self._meta.get(key, {}).get('plan') or '')
@@ -1960,9 +1963,9 @@ class App:
         return ('≈ ' if mixed else '') + ' + '.join(api_chart.money(*part) for part in parts) if parts else '–'
 
     def _show_fees(self):
-        """The monthly sum on the button in the settings."""
+        """The monthly sum in the settings."""
         found = [self._fee(k) for k in self._fee_rows()]
-        self._button_text(self._fees_btn, self._fee_sum([f for f in found if f], self._region()), 12)
+        self._fees_sum.config(text=self._fee_sum([f for f in found if f], self._region()))
 
     def _ask_rates(self):
         """The day's exchange rates, asked for only when the window with the prices is opened."""
@@ -2068,10 +2071,15 @@ class App:
         """Put the user's own price, or the known one of the region, into the fields."""
         v, region = self._fee_vars[key], self._fee_region.get()
         v['known'] = subscriptions.known(region, base(key), self._fee_plan(key))
-        price, unit = own or v['known'] or (None, subscriptions.currency(region))
-        text = '' if price is None else f'{price:.2f}'.removesuffix('.00')
-        v['price'].set(text if language.current == 'en' else text.replace('.', ','))
+        price, unit = self._fee_fields(own or v['known'], region)
+        v['price'].set(price)
         v['unit'].set(unit)
+
+    def _fee_fields(self, fee, region=None):
+        """A price as its two fields show it: (text, currency)."""
+        price, unit = fee or (None, subscriptions.currency(region or self._region()))
+        text = '' if price is None else f'{price:.2f}'.removesuffix('.00')
+        return text if language.current == 'en' else text.replace('.', ','), unit
 
     def _fee_region_changed(self):
         """Another region: its known prices, but what the user entered stays."""
@@ -2565,6 +2573,23 @@ class App:
                  fg=C['muted'], bg=C['card'], wraplength=400, justify='left'
                  ).pack(anchor='w', pady=(4,6))
 
+        line = tk.Frame(page, bg=C['card'])
+        line.pack(fill='x', pady=(0,4))
+        tk.Label(line, text=tr('Per month'), font=(self._F,9), fg=C['text'], bg=C['card']).pack(side='left')
+        known = subscriptions.known(self._region(), base(key), self._fee_plan(key, cfg))
+        offered = self._fee_fields(cfg.get('fee') or known)
+        price, unit = (tk.StringVar(master=page, value=text) for text in cfg.get('fee_typed') or offered)
+        self._combo(line, unit, subscriptions.CURRENCIES, 5).pack(side='right')
+        field = self._entry(line, price, 9)
+        field.master.pack(side='right', padx=(0,4))
+
+        def fee_typed(*_):                               # the draft's: an untouched price follows the plan
+            now = price.get(), unit.get()
+            cfg.update(fee_typed=now if now != offered else None)
+        for part in (price, unit):
+            part.trace_add('write', fee_typed)
+        self._cfg_vars.update(price=price, unit=unit, price_field=field, known=known)
+
         if base(key) in collectors.FOLDERS and mode.get() == 'auto':
             folder = cfg.get('folder') or ''
             line = tk.Frame(page, bg=C['card'])
@@ -2686,6 +2711,15 @@ class App:
         if v['en'].get():
             cfg.pop('count', None)
         cfg.update(enabled=bool(v['en'].get()), mode=v['mode'].get(), plan=v['plan'].get())
+        try:
+            price = subscriptions.parse_price(v['price'].get())
+        except ValueError:
+            v['price_field'].config(highlightbackground=self._C['avoid'], highlightcolor=self._C['avoid'])
+            v['price_field'].focus_set()
+            return
+        cfg.pop('fee', None)                             # empty: back to the known price
+        if price is not None and (price, v['unit'].get()) != v['known']:
+            cfg['fee'] = [price, v['unit'].get()]
         moved = base(key) in collectors.FOLDERS and cfg.get('folder', '') != self._cfg_drafts[key].get('folder', '')
         if moved:
             cfg['folder'] = self._cfg_drafts[key]['folder']
@@ -2755,6 +2789,7 @@ class App:
         else:
             self._sync_cards()
         self._sync_settings(key)
+        self._show_fees()
         self._recompute()
         self._rescan(force=True)
 
