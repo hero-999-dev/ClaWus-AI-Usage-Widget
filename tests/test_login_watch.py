@@ -153,6 +153,7 @@ class CodexLive(unittest.TestCase):
     def test_answer_has_the_weekly_window_and_the_plan(self):
         r = collectors.codex_answer(self.ANSWER)
         self.assertEqual((r['week']['pct'], r['plan'], r['source']), (95, 'Pro', 'service'))
+        self.assertEqual(r['tier'], 'Pro 100')
         self.assertNotIn('h5', r)
         for bad in (None, {}, {'rateLimits': None}, {'rateLimits': {'limitId': 'other'}}):
             self.assertIsNone(collectors.codex_answer(bad))

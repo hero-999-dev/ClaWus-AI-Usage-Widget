@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ClaWus 3.5.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
+"""ClaWus 3.6.0 - AI Limit Widget  |  System tray dot + limit dashboard popup.
 
 Shows rate-limit windows (5-hour, weekly, monthly) for Claude, Cursor,
 ChatGPT/Codex, Cursor, Antigravity and Mistral: percent used, reset time and countdown,
@@ -51,6 +51,7 @@ import office_bridge
 import office_dashboard
 import pace
 import screens
+import subscriptions
 import token_chart
 import token_usage
 import updater
@@ -173,6 +174,7 @@ SETTING_HELP = {
     'Style': 'The shape of the popup.\nPixel: mono font, block bars.\nClassic: Segoe UI, smooth bars.',
     'Theme': 'The colours of the popup. Every theme works with both styles.\n'
              'Dark: Dark, Mocha, Macchiato, Frappe.  Light: Light, Latte.',
+    'Subscriptions': 'What your subscriptions cost per month, all together.\nClick the sum for the prices, your region and what you have paid so far.',
     'Limits': 'What the bars and percentages show.\nUsed: how much is spent.\nLeft: how much remains.\n'
               'The colours mean the same in both.',
     'Filter': 'For colour-blind eyes: changes the colours of the limits\n'
@@ -386,7 +388,7 @@ def reveal(win):
 
 # ── Settings ──────────────────────────────────────────────────────────────────
 DEFAULTS = dict(style='Pixel', theme='Dark', cf='Off', startup=False, show='used', alerts=True, icon='all',
-                levels=pace.LEVELS, quiet=False, quiet_from=22, quiet_to=8, use='', parked=())
+                levels=pace.LEVELS, quiet=False, quiet_from=22, quiet_to=8, use='', parked=(), region='')
 # `use`: which cards the user wants; '' until they say so. `parked`: the services that 'api' switched off.
 USES = {'plans': 'Subscriptions', 'api': 'API', 'both': 'Both'}
 # settings that no longer exist (removed 2026-12-23), left out when an older file is loaded
@@ -469,6 +471,11 @@ def load_cfg():
         for k in s['parked']:
             s['services'][k]['enabled'] = s['services'][k]['enabled'] or is_own(k)
         s['use'], s['parked'] = '', []
+    rates = s.get('rates')
+    if not isinstance(rates, dict) or not all(type(n) in (int, float) and n > 0 for n in rates.values()):
+        s.pop('rates', None)
+    if s['region'] not in subscriptions.REGIONS:
+        s['region'] = subscriptions.system_region()
     if s['use'] not in ('', *USES):
         s['use'] = ''
     if s['icon'] not in ('all', *SERVICES, *('api:' + k for k in api_usage.NAMES)):
@@ -1381,7 +1388,7 @@ class App:
     _behind = False          # True while the style that is not on screen gets built
 
     # ── the two styles, kept side by side ─────────────────────────────────────
-    _VIEW = ('_outer', '_grid', '_tokens_btn', '_cards', '_api_cards', '_office', '_refresh_btn', '_settings_btn', '_add_btn', '_panel', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides', '_words')
+    _VIEW = ('_fees_btn', '_outer', '_grid', '_tokens_btn', '_cards', '_api_cards', '_office', '_refresh_btn', '_settings_btn', '_add_btn', '_panel', '_sv', '_tv', '_fv', '_suv', '_lv', '_langv', '_sides', '_words')
 
     def _keep_view(self):
         """Remember the widgets (and the colours they wear) of the style on screen."""
@@ -1908,6 +1915,12 @@ class App:
         self._worded(lambda: tick.config(text=tr('Start with Windows')))
         self._hover_help(tick, SETTING_HELP['Startup'])
 
+        row = tk.Frame(panel, bg=C['card'])
+        row.grid(row=label('Subscriptions'), column=1, sticky='w', pady=4)
+        self._fees_btn = fees = self._framed(row, '', self._open_fees)
+        self._worded(self._show_fees)
+        self._hover_help(fees, SETTING_HELP['Subscriptions'])
+
         foot = tk.Frame(panel, bg=C['card'])
         foot.grid(row=panel.grid_size()[1], column=0, columnspan=2, sticky='ew', pady=(8,0))
         same = lambda: max(12, len(tr('Add')) + 2, len(tr('Refresh')))
@@ -1918,10 +1931,218 @@ class App:
         self._worded(lambda: self._button_text(add, tr('Add') + ' ▾', same()))
         self._hover_help(add, 'Show another service, or connect an API')
 
+    # ── what the subscriptions cost ──────────────────────────────────────────
+    _rates, _rates_at, _fees_dlg = None, 0, None
+
+    def _fee_rows(self):
+        """The cards that stand for a subscription: every one on screen; the API has its own page."""
+        return [k for k in SERVICES if self.S['services'].get(k, {}).get('enabled')]
+
+    def _fee_plan(self, key):
+        """The plan of a card; some services have no list of plans, they only say a name."""
+        cfg = self.S['services'][key]
+        if cfg.get('plan') == 'Pro' and cfg['mode'] == 'auto' and cfg.get('tier'):
+            return cfg['tier']
+        return cfg.get('plan') or str(self._meta.get(key, {}).get('plan') or '')
+
+    def _fee(self, key):
+        return subscriptions.fee(self.S['services'][key], self._region(), base(key), self._fee_plan(key))
+
+    def _region(self):
+        return self.S.get('region') or 'XX'
+
+    def _fee_sum(self, sums, region):
+        """One sum in the region's currency, "≈" when it was converted, or one per currency."""
+        import api_chart                                 # it draws with this module
+        into = subscriptions.currency(region)
+        parts = subscriptions.total(sums, into, self._rates or self.S.get('rates'))
+        mixed = len(parts) == 1 and any(unit != into and value for value, unit in sums) and parts[0][1] == into
+        return ('≈ ' if mixed else '') + ' + '.join(api_chart.money(*part) for part in parts) if parts else '–'
+
+    def _show_fees(self):
+        """The monthly sum on the button in the settings."""
+        found = [self._fee(k) for k in self._fee_rows()]
+        self._button_text(self._fees_btn, self._fee_sum([f for f in found if f], self._region()), 12)
+
+    def _ask_rates(self):
+        """The day's exchange rates, asked for only when the window with the prices is opened."""
+        if self._rates and time.time() - self._rates_at < 12 * 3600:
+            return
+        got = []
+
+        def ask():
+            try:
+                got.append(subscriptions.read_rates(collectors._response))
+            except Exception as exc:
+                collectors._dbg('rates: ' + type(exc).__name__)
+                got.append(None)
+
+        def look():
+            if not got:
+                self._root.after(200, look)
+            elif got[0]:
+                self._rates, self._rates_at = got[0], time.time()
+                self._show_fees()
+                if self._fees_dlg and self._fees_dlg.winfo_exists():
+                    self._add_fees()
+        threading.Thread(target=ask, daemon=True).start()
+        self._root.after(200, look)
+
+    def _open_fees(self):
+        C = self._C
+        self._fees_dlg = dlg = tk.Toplevel(self._pop)
+        dlg.withdraw()
+        dlg.title(tr('Subscriptions'))
+        dlg.configure(bg=C['bg'])
+        dlg.resizable(False, False)
+        dlg.attributes('-topmost', True)
+        dlg.bind('<Escape>', lambda _event: dlg.destroy())
+        dlg.bind('<Return>', lambda _event: self._save_fees())
+        top = tk.Frame(dlg, bg=C['bg'])
+        top.pack(fill='x', padx=16, pady=(14,8))
+        tk.Label(top, text=tr('Region'), font=(self._F,10,'bold'), fg=C['accent'], bg=C['bg']).pack(side='left')
+        self._fee_region = region = tk.StringVar(master=dlg, value=self._region())
+        names = sorted(subscriptions.REGIONS, key=lambda c: (c == 'XX', tr(subscriptions.REGIONS[c][0])))
+        pick = self._combo(top, region, names, 20, lambda c: tr(subscriptions.REGIONS[c][0]))
+        pick.pack(side='right')
+
+        body = tk.Frame(dlg, bg=C['card'], padx=14, pady=10, highlightbackground=C['border'],
+                        highlightthickness=2 if self._pixel else 1)
+        body.pack(fill='both', padx=16)
+        for column, head in ((0, 'Service'), (1, 'Plan'), (2, 'Per month'), (4, 'Since (month.year)')):
+            tk.Label(body, text=tr(head), font=(self._F,8), fg=C['muted'], bg=C['card']
+                     ).grid(row=0, column=column, columnspan=2 if column == 2 else 1, sticky='w', padx=(0,14))
+        self._fee_vars = {}
+        for row, key in enumerate(self._fee_rows(), 1):
+            cfg = self.S['services'][key]
+            tk.Label(body, text=SERVICES[key]['name'], font=(self._F,9,'bold'), fg=C['text'], bg=C['card']
+                     ).grid(row=row, column=0, sticky='w', padx=(0,14), pady=3)
+            tk.Label(body, text=self._fee_plan(key) or '–', font=(self._F,9), fg=C['muted'], bg=C['card']
+                     ).grid(row=row, column=1, sticky='w', padx=(0,14))
+            since = str(cfg.get('since') or '')
+            v = self._fee_vars[key] = dict(price=tk.StringVar(master=dlg), unit=tk.StringVar(master=dlg),
+                                           since=tk.StringVar(master=dlg, value=f'{since[5:]}.{since[:4]}' if since else ''), known=None)
+            own = cfg.get('fee') and self._fee(key)
+            self._offer_fee(key, own)
+            price = self._entry(body, v['price'], 9)
+            price.master.grid(row=row, column=2, sticky='w', padx=(0,4))
+            self._combo(body, v['unit'], subscriptions.CURRENCIES, 5).grid(row=row, column=3, sticky='w', padx=(0,14))
+            start = self._entry(body, v['since'], 9)
+            start.master.grid(row=row, column=4, sticky='w')
+            v['fields'] = price, start
+        region.trace_add('write', lambda *_: self._fee_region_changed())
+
+        sums = tk.Frame(dlg, bg=C['bg'])
+        sums.pack(fill='x', padx=16, pady=(10,0))
+        sums.columnconfigure(1, weight=1)
+        self._fee_out = []
+        for row, (head, color) in enumerate((('Total per month', 'accent'), ('Paid so far (estimate)', 'text'))):
+            tk.Label(sums, text=tr(head), font=(self._F,10,'bold'), fg=C['text'], bg=C['bg']).grid(row=row, column=0, sticky='w')
+            out = tk.Label(sums, font=(self._F,10,'bold'), fg=C[color], bg=C['bg'])
+            out.grid(row=row, column=1, sticky='e')
+            self._fee_out.append(out)
+        self._fee_note = tk.Label(dlg, font=(self._F,8), fg=C['muted'], bg=C['bg'], wraplength=430, justify='left', anchor='w')
+        self._fee_note.pack(fill='x', padx=16, pady=(8,0))
+
+        btns = tk.Frame(dlg, bg=C['bg'])
+        btns.pack(fill='x', padx=16, pady=(10,14))
+        same = max(8, len(tr('Save')), len(tr('Cancel')))
+        self._framed(btns, tr('Save'), self._save_fees, same, strong=True).master.pack_configure(padx=(8,0))
+        self._framed(btns, tr('Cancel'), dlg.destroy, same)
+        for v in self._fee_vars.values():
+            for name in ('price', 'unit', 'since'):
+                v[name].trace_add('write', lambda *_: self._add_fees())
+        self._add_fees()
+        screens.scale_tree(dlg, self._scale)
+        self._title_bar(dlg)
+        dlg.update_idletasks()
+        left, top_edge, right, bottom = self._work_area()
+        w, h = dlg.winfo_reqwidth(), dlg.winfo_reqheight() + self._px(40)
+        x = self._pop.winfo_rootx() + (self._pop.winfo_width() - w) // 2
+        dlg.geometry('+%d+%d' % (max(left + 8, min(x, right - w - 8)),
+                                 max(top_edge + 8, min(self._pop.winfo_rooty() + 40, bottom - h))))
+        self._ask_rates()
+        reveal(dlg)
+
+    def _offer_fee(self, key, own=None):
+        """Put the user's own price, or the known one of the region, into the fields."""
+        v, region = self._fee_vars[key], self._fee_region.get()
+        v['known'] = subscriptions.known(region, base(key), self._fee_plan(key))
+        price, unit = own or v['known'] or (None, subscriptions.currency(region))
+        text = '' if price is None else f'{price:.2f}'.removesuffix('.00')
+        v['price'].set(text if language.current == 'en' else text.replace('.', ','))
+        v['unit'].set(unit)
+
+    def _fee_region_changed(self):
+        """Another region: its known prices, but what the user entered stays."""
+        for key, v in self._fee_vars.items():
+            try:
+                price = subscriptions.parse_price(v['price'].get())
+            except ValueError:
+                continue
+            if price is None or (price, v['unit'].get()) == v['known']:
+                self._offer_fee(key)
+            else:
+                v['known'] = subscriptions.known(self._fee_region.get(), base(key), self._fee_plan(key))
+        self._add_fees()
+
+    def _read_fees(self):
+        """{card: (price or None, currency, since)} of the fields, and whether all of them can be read."""
+        out, good = {}, True
+        for key, v in self._fee_vars.items():
+            read = []
+            for field, text, parse in zip(v['fields'], (v['price'].get(), v['since'].get()),
+                                          (subscriptions.parse_price, subscriptions.parse_since)):
+                try:
+                    read.append(parse(text))
+                    field.config(highlightbackground=self._C['muted'], highlightcolor=self._C['accent'])
+                except ValueError:
+                    read.append(None)
+                    good = False
+                    field.config(highlightbackground=self._C['avoid'], highlightcolor=self._C['avoid'])
+            out[key] = read[0], v['unit'].get(), read[1]
+        return out, good
+
+    def _add_fees(self):
+        rows, _good = self._read_fees()
+        month = [(price, unit) for price, unit, _since in rows.values() if price is not None]
+        paid = [(price * subscriptions.payments(since), unit) for price, unit, since in rows.values() if price is not None and since]
+        self._fee_out[0].config(text=self._fee_sum(month, self._fee_region.get()))
+        self._fee_out[1].config(text=self._fee_sum(paid, self._fee_region.get()))
+        missing = sum(price is None for price, _unit, _since in rows.values())
+        self._fee_note.config(text=(tr('Without a price: {}. Enter what you pay.', missing) + '\n' if missing else '') + tr(
+            'Known prices are of {}, for the web, with VAT (US: before tax). An app store or a discount can differ: then enter your own. '
+            'Paid so far counts every month at this price.', language.day(datetime.date.fromisoformat(subscriptions.READ), True)))
+
+    def _save_fees(self):
+        rows, good = self._read_fees()
+        if not good:
+            return
+        before = self.S.get('region', ''), copy.deepcopy(self.S['services'])
+        self.S['region'] = self._fee_region.get()
+        if self._rates:
+            self.S['rates'] = self._rates               # for the sum in the settings until they are asked again
+        for key, (price, unit, since) in rows.items():
+            cfg = self.S['services'][key]
+            cfg.pop('fee', None)
+            cfg.pop('since', None)
+            if price is not None and (price, unit) != self._fee_vars[key]['known']:
+                cfg['fee'] = [price, unit]
+            if since:
+                cfg['since'] = since
+        if save_cfg(self.S) is False:
+            from tkinter import messagebox
+            self.S['region'], self.S['services'] = before
+            messagebox.showerror('ClaWus', tr('Could not save your settings.'), parent=self._fees_dlg)
+            return
+        self._fees_dlg.destroy()
+        self._show_fees()
+
     _settings_open = False
 
     def _toggle_settings(self):
         if not self._close_settings():
+            self._show_fees()
             self._settings_open = True
             if self._office:
                 self._office.close()
@@ -2209,7 +2430,8 @@ class App:
          'Anthropic, Mistral, Cursor, OpenCode and Nous (Hermes) are asked for your usage with your own sign-in. Codex, Antigravity, '
          'Copilot and Grok are read through their own programs, which ask OpenAI, Google, GitHub and xAI. GLM (z.ai), Kimi Code and '
          'MiniMax are asked with the API key you enter. GitHub is asked after the start and then '
-         'once a day for a new version. If you connect an API, its provider is asked for your costs once an hour.'),
+         'once a day for a new version. If you connect an API, its provider is asked for your costs once an hour. '
+         'The European Central Bank is asked for exchange rates when you open the prices of your subscriptions.'),
         ('Shared on this computer',
          'A small file for Pixel AI Orchestra with percentages, model names and daily token counts. '
          'It stays on this computer.'),
@@ -3085,6 +3307,8 @@ class App:
             plan = meta.get('plan')
             if plan and plan in SERVICES[key]['plans'] and cfg['mode'] == 'auto':
                 cfg['plan'] = plan
+                if base(key) == 'codex':
+                    cfg['tier'] = meta.get('tier')       # which of the two Pro plans, for its price
         self._sync_cards()
         self._recompute()
         self._alert()

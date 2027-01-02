@@ -14,7 +14,7 @@ from token_chart import MODELS, axis_step, number
 DAYS = 31
 
 
-SIGNS = {'USD': '$', 'EUR': '€', 'CNY': '¥'}
+SIGNS = {'USD': '$', 'EUR': '€', 'CNY': '¥', 'GBP': '£', 'TRY': '₺', 'BRL': 'R$'}
 
 
 def money(value, currency='USD'):

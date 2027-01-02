@@ -1497,12 +1497,68 @@ class WidgetLayout(unittest.TestCase):
                     a._open_api()
                     a._open_config('claude', adding=True)
                     a._explain()
-                    found = boxes(a._outer) + boxes(a._cfg_dlg) + boxes(a._about)
+                    with patch.object(a, '_ask_rates'):
+                        a._open_fees()
+                    found = boxes(a._outer) + boxes(a._cfg_dlg) + boxes(a._about) + boxes(a._fees_dlg)
+                    a._fees_dlg.destroy()
                     a._cfg_dlg.destroy()
                     a._about.destroy()
                     a._close_tokens()
                 self.assertGreater(len(found), 20)
                 self.assertEqual([f for f in found if f[0] != widget.screens.px(widget.screens.BOX, scale)], [], (style, scale))
+
+    def test_the_window_with_the_prices_of_the_subscriptions(self):
+        a = self.app
+        cfg = a.S['services']
+        cfg['codex'].update(plan='Pro', mode='auto', tier='Pro 100')
+        self.assertEqual(a._fee_plan('codex'), 'Pro 100')
+        cfg['codex'].update(mode='manual')                                  # chosen by hand: either of the two
+        self.assertEqual(a._fee_plan('codex'), 'Pro')
+        cfg['codex'].update(mode='auto', tier=None)
+        a.S['region'] = 'US'
+        cfg['claude'].update(plan='Max 5x')
+        cfg['codex'].update(plan='Pro')
+        rates = {'EUR': 1.0, 'USD': 1.25, 'PLN': 5.0, 'GBP': .8, 'TRY': 50.0, 'BRL': 6.0}
+        with patch.object(widget, 'reveal'), patch.object(a, '_ask_rates') as asked:
+            a._show_fees()
+            self.assertEqual(a._fees_btn.cget('text'), '$120.00')           # Claude 100, Cursor 20, Codex not known
+            asked.assert_not_called()                                       # not before the window is opened
+            a._open_fees()
+            asked.assert_called_once()
+            v, out = a._fee_vars, a._fee_out
+            self.assertEqual(list(v), [k for k in widget.SERVICES if cfg[k]['enabled']])
+            self.assertEqual([v[k]['price'].get() for k in ('claude', 'codex', 'mistral')], ['100', '', '0'])
+            self.assertIn('Without a price: 1.', a._fee_note.cget('text'))
+            v['codex']['price'].set('400,50')                               # the user's own price stays in any region
+            v['codex']['unit'].set('PLN')
+            a._fee_region.set('DE')
+            self.assertEqual((v['claude']['price'].get(), v['claude']['unit'].get()), ('107.10', 'EUR'))
+            self.assertEqual((v['codex']['price'].get(), v['codex']['unit'].get()), ('400,50', 'PLN'))
+            self.assertIn(' + ', out[0].cget('text'))                       # no rates yet: one sum per currency
+            a._rates = rates
+            a._add_fees()
+            self.assertEqual(out[0].cget('text'), '≈ €206.24')              # 107.10 + 400.50/5 + 23.80/1.25
+            this = datetime.now()
+            v['claude']['since'].set(f'{this.month}.{this.year}')
+            self.assertEqual(out[1].cget('text'), '€107.10')
+            v['claude']['since'].set('13.2026')                             # nothing is saved while a field is wrong
+            with patch.object(widget, 'save_cfg') as saved:
+                a._save_fees()
+                saved.assert_not_called()
+            v['claude']['since'].set('01.2026')
+            with patch.object(widget, 'save_cfg', return_value=False), patch('tkinter.messagebox.showerror') as told:
+                a._save_fees()
+            told.assert_called_once()
+            self.assertEqual((a.S['region'], 'fee' in a.S['services']['codex']), ('US', False))
+            with patch.object(widget, 'save_cfg', return_value=True):
+                a._save_fees()
+            cfg = a.S['services']
+            self.assertEqual((a.S['region'], cfg['codex']['fee'], cfg['claude']['since']), ('DE', [400.5, 'PLN'], '2026-01'))
+            self.assertNotIn('fee', cfg['claude'])                          # a known price follows the table
+            self.assertEqual(a._fees_btn.cget('text'), '≈ €206.24')
+            a._open_fees()
+            self.assertEqual((a._fee_vars['codex']['price'].get(), a._fee_vars['claude']['since'].get()), ('400.50', '01.2026'))
+            a._fees_dlg.destroy()
 
     def test_added_credits_are_a_fourth_row_in_a_card_of_the_same_height(self):
         a = self.app

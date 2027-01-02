@@ -280,8 +280,8 @@ class Sealed(unittest.TestCase):
 class Words(unittest.TestCase):
     def test_money(self):
         self.assertEqual([api_chart.money(x) for x in (0, .001, 1234.5, -2)], ['$0.00', '<$0.01', '$1,234.50', '-$2.00'])
-        self.assertEqual([api_chart.money(None), api_chart.money(-2, 'EUR'), api_chart.money(1, 'CNY'), api_chart.money(1, 'GBP')],
-                         ['–', '-€2.00', '¥1.00', 'GBP 1.00'])
+        self.assertEqual([api_chart.money(None), api_chart.money(-2, 'EUR'), api_chart.money(1, 'CNY'), api_chart.money(1, 'PLN')],
+                         ['–', '-€2.00', '¥1.00', 'PLN 1.00'])
         for name in api_usage.PROVIDERS:
             self.assertIn(api_usage.PROVIDERS[name][0].split()[0], api_chart.provider_help(name))
         language.use('tr')

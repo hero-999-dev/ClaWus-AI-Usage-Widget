@@ -38,7 +38,7 @@ def drop_snapshot(key='claude'):
         pass
 
 
-VERSION = '3.5.0'
+VERSION = '3.6.0'
 
 
 LOG_MAX = 256 * 1024                # bytes
@@ -709,6 +709,7 @@ def _codex_reading(ts, rl):
     if plan:
         res['plan'] = {'plus': 'Plus', 'pro': 'Pro', 'prolite': 'Pro',
                        'free': 'Free'}.get(str(plan).lower(), str(plan).title())
+        res['tier'] = {'pro': 'Pro 200', 'prolite': 'Pro 100'}.get(str(plan).lower())     # two prices, one name
     cr = rl.get('credits')
     if isinstance(cr, dict):
         res['credits'] = dict(unlimited=bool(cr.get('unlimited')),
